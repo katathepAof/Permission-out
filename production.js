@@ -1163,6 +1163,7 @@
         polesPerKm: numeric('polesPerKm', 29), rateB: numeric('rateB', 2.8),
         surchargePct: numeric('surchargePct', 5), dedupe: Boolean(document.getElementById('dedupeToggle')?.checked),
         reportCategories: Array.from(document.querySelectorAll('.categoryFilter:checked')).map(input => input.value),
+        maxiMapStatuses: maxiMapStatuses === null ? null : [...maxiMapStatuses],
         sourceRolesSwapped: false
       },
       sourceFiles: {
@@ -1199,6 +1200,9 @@
     if (!data?.result) throw new Error('รูปแบบข้อมูลโครงการไม่ถูกต้อง');
     clearAll();
     const s = data.settings || {};
+    maxiMapStatuses = Array.isArray(s.maxiMapStatuses)
+      ? new Set(s.maxiMapStatuses.filter(status => typeof status === 'string'))
+      : null;
     applyValue('threshold', s.threshold); applyValue('interval', s.interval);
     applyValue('polesPerKm', s.polesPerKm); applyValue('rateB', s.rateB);
     applyValue('surchargePct', s.surchargePct);
@@ -1521,6 +1525,7 @@
   }
 
   titleInput?.addEventListener('input', markDirty);
+  window.addEventListener('permissionout:maxi-map-status-changed', markDirty);
   ['threshold','interval','polesPerKm','rateB','surchargePct','dedupeToggle'].forEach(id => document.getElementById(id)?.addEventListener('change', markDirty));
   document.querySelectorAll('.categoryFilter,input[name="reportOverlapMode"]').forEach(input => input.addEventListener('change', markDirty));
   const debounceUi = (callback, delay = 140) => {

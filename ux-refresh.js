@@ -408,13 +408,26 @@
   const mapTools = q('.map-title-tools', mapCard);
   const peaLayerControl = q('#peaLayerControl', mapCard);
   const osmReferenceControl = q('.osm-reference-control', mapCard);
+  const maxiMapStatus = q('#maxiMapStatus', mapCard);
   if (mapTools && peaLayerControl && osmReferenceControl) {
-    const layerMenu = document.createElement('details');
-    layerMenu.className = 'map-layer-menu';
-    layerMenu.innerHTML = '<summary><span aria-hidden="true">▱</span><strong>ชั้นข้อมูล</strong><small>พื้นที่การไฟฟ้า</small></summary><div class="map-layer-menu-panel"></div>';
+    const menus = document.createElement('div');
+    menus.className = 'map-layer-menus';
+    menus.innerHTML = `
+      <details class="map-layer-menu" name="mod1-map-menus">
+        <summary><span aria-hidden="true">▱</span><strong>เขตการไฟฟ้า</strong></summary>
+        <div class="map-layer-menu-panel"></div>
+      </details>
+      <details class="map-layer-menu map-maxi-status-menu" name="mod1-map-menus">
+        <summary><span aria-hidden="true">☷</span><strong>Status</strong></summary>
+        <div class="map-layer-menu-panel"></div>
+      </details>`;
+    const layerMenu = q('.map-layer-menu', menus);
     const layerPanel = q('.map-layer-menu-panel', layerMenu);
     layerPanel.append(peaLayerControl, osmReferenceControl);
-    mapTools.prepend(layerMenu);
+    const statusMenu = q('.map-maxi-status-menu', menus);
+    if (maxiMapStatus) q('.map-layer-menu-panel', statusMenu).appendChild(maxiMapStatus);
+    else statusMenu.remove();
+    mapTools.prepend(menus);
   }
   if (mapTools) {
     mapTools.classList.add('floating-map-tools-panel');

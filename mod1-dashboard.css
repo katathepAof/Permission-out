@@ -23,6 +23,43 @@
   box-shadow:8px 0 24px rgba(30,34,90,.08);
 }
 
+.mod1-sidebar-toggle{display:none;}
+@media screen and (min-width:721px){
+  :root.mod1-sidebar-collapsed{--mod1-sidebar-width:0px;}
+  .mod1-sidebar-collapsed .mod1-sidebar{display:none;}
+  .mod1-sidebar-toggle{
+    position:fixed;
+    z-index:1301;
+    top:50%;
+    left:max(0px,calc(var(--mod1-sidebar-width) - 15px));
+    display:grid;
+    place-items:center;
+    width:30px;
+    height:46px;
+    padding:0;
+    transform:translateY(-50%);
+    border:1px solid var(--mod1-line);
+    border-radius:10px;
+    background:#fff;
+    color:var(--mod1-indigo);
+    box-shadow:0 7px 20px rgba(18,47,75,.16);
+    cursor:pointer;
+  }
+  .mod1-sidebar-toggle span{
+    display:grid;
+    place-items:center;
+    width:20px;
+    height:24px;
+    border-radius:6px;
+    background:#eeefff;
+    font:700 1.1rem/1 Arial,sans-serif;
+  }
+  .mod1-sidebar-toggle:hover span{background:#e0e0ff;}
+  .mod1-sidebar-collapsed .mod1-sidebar-toggle{border-radius:0 10px 10px 0;}
+  .mod1-sidebar-collapsed .mod1-sidebar-toggle span{transform:rotate(180deg);}
+  body.mod1-map-focus .mod1-sidebar-toggle{display:none;}
+}
+
 .mod1-sidebar-brand{
   min-height:72px;
   display:flex;
@@ -330,13 +367,9 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
     position:absolute;
     z-index:710;
     top:24px;
-    left:50%;
-    right:auto;
-    width:min(620px,calc(100% - 240px));
-    display:grid;
-    grid-template-columns:minmax(150px,.55fr) minmax(260px,1.45fr);
-    align-items:stretch;
-    gap:7px;
+    left:0;
+    right:0;
+    display:block;
     min-width:0;
     margin:0;
     padding:0;
@@ -345,9 +378,19 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
     background:transparent;
     box-shadow:none;
     backdrop-filter:none;
-    transform:translateX(-50%);
+    pointer-events:none;
   }
-  body.ux-enhanced #mapCard .floating-map-tools-panel .map-search-wrap{grid-column:auto;}
+  body.ux-enhanced #mapCard .floating-map-tools-panel .map-search-wrap{
+    width:min(440px,calc(100% - 240px));
+    margin-inline:auto;
+    pointer-events:auto;
+  }
+  body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menus{
+    position:absolute;
+    top:64px;
+    left:10px;
+    pointer-events:auto;
+  }
   body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu>summary{
     min-height:36px;
     height:36px;
@@ -359,12 +402,6 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
     grid-row:auto;
     font-size:.9rem;
   }
-  body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu>summary strong{display:none;}
-  body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu>summary small{
-    align-self:center;
-    font-size:.62rem;
-    line-height:1;
-  }
   body.ux-enhanced #mapCard .floating-map-tools-panel .map-search-wrap,
   body.ux-enhanced #mapCard .floating-map-tools-panel #mapSearchInput{
     height:36px;
@@ -374,7 +411,10 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
     padding-top:0;
     padding-bottom:0;
   }
-  body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu-panel{top:42px;}
+  body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu-panel{
+    max-height:calc(100dvh - var(--shell-h,72px) - 192px);
+    overflow:auto;
+  }
   body.ux-enhanced #mapCard .floating-map-tools-panel .map-layer-menu-panel .osm-reference-control{
     display:none!important;
   }

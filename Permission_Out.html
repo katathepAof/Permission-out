@@ -1280,9 +1280,9 @@ table.report td.num{
 ::-webkit-scrollbar-thumb:hover{background:var(--ink-mute);}
 
 </style>
-<link rel="stylesheet" href="ux-refresh.css?v=20260902-streamlined-workflow-2">
+<link rel="stylesheet" href="ux-refresh.css?v=20261106-stack-map-tools">
 <link rel="stylesheet" href="app-theme.css?v=20260807-thailand-overview">
-<link rel="stylesheet" href="mod1-dashboard.css?v=20260909-map-legend-spacing">
+<link rel="stylesheet" href="mod1-dashboard.css?v=20261106-sidebar-toggle">
 <script src="app-theme.js?v=20260807-theme-review"></script>
 </head>
 <body>
@@ -1297,7 +1297,7 @@ table.report td.num{
   </div>
 </div>
 
-<aside class="mod1-sidebar" aria-label="เมนูหลัก MOD1">
+<aside class="mod1-sidebar" id="mod1Sidebar" aria-label="เมนูหลัก MOD1">
   <a class="mod1-sidebar-brand" href="/" aria-label="ReconX MOD1">
     <span class="mod1-sidebar-logo" aria-hidden="true">RX</span>
     <span><strong>ReconX</strong><small>Contract Intelligence</small></span>
@@ -1343,6 +1343,9 @@ table.report td.num{
     <span><strong>MOD1 Workspace</strong><small><i aria-hidden="true"></i> ระบบพร้อมใช้งาน</small></span>
   </div>
 </aside>
+<button type="button" class="mod1-sidebar-toggle" id="mod1SidebarToggle" aria-controls="mod1Sidebar" aria-expanded="true" aria-label="ซ่อนเมนูด้านซ้าย" title="ซ่อนเมนูด้านซ้าย">
+  <span aria-hidden="true">‹</span>
+</button>
 
 <div class="app-shellbar" aria-label="แถบจัดการระบบ">
   <div class="shellbar-inner">
@@ -1719,6 +1722,15 @@ table.report td.num{
           <label><input type="checkbox" id="osmBuildingToggle"> อาคาร</label>
           <small id="osmReferenceStatus">ข้อมูลจากคลังภายใน</small>
         </div>
+        <section class="maxi-map-status" id="maxiMapStatus" aria-labelledby="maxiMapStatusTitle">
+          <strong id="maxiMapStatusTitle">Maxi — Status จากข้อมูลต้นทาง</strong>
+          <small>มีผลเฉพาะแผนที่</small>
+          <div class="maxi-map-status-actions">
+            <button type="button" id="maxiMapShowAll" disabled>แสดงทั้งหมด</button>
+            <button type="button" id="maxiMapHideAll" disabled>ซ่อนทั้งหมด</button>
+          </div>
+          <div id="maxiMapStatusOptions" class="maxi-map-status-options" role="group" aria-labelledby="maxiMapStatusTitle">ยังไม่มีข้อมูล Maxi</div>
+        </section>
         <div class="map-search-wrap">
           <svg class="search-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
             <circle cx="11" cy="11" r="8"/>
@@ -2022,6 +2034,7 @@ let exportSelectionRevision = 0;
 const LARGE_RESULT_THRESHOLD = 1500;
 const REPORT_ROW_LIMIT = 300;
 let aggregateResultMode = false;
+let maxiMapStatuses = null; // null shows all, while an empty set hides all Maxi routes.
 let aggregateSelectionLayer = null;
 let selectedRouteLayer = null;
 let peaOfficeBuildToken = 0;
@@ -2859,7 +2872,7 @@ function lineInfoPopup(routeLabel, line, lengthMeters) {
   if (line.cableType) extra += `<br>cable_type: ${line.cableType}`;
   const typeVal = line.rawType || line.type;
   if (typeVal) extra += `<br>Type: ${typeVal}${line.core !== null && line.core !== undefined ? ' / ' + line.core + ' core' : ''}`;
-  if (line.cableStatus) extra += `<br>Status: <b style="color:var(--navy-800);">${line.cableStatus}</b>`;
+  if (isMaxiSourceLine(line) || line.cableStatus) extra += `<br>Status จากไฟล์: <b style="color:var(--navy-800);">${xmlEscape(getSegCableStatus(line))}</b>`;
   const sourceMetadata = line.sourceMetadata || {};
   if (sourceMetadata.measured) extra += `<br>Measured: ${xmlEscape(sourceMetadata.measured)}`;
   if (sourceMetadata.calculated) extra += `<br>Calculated: ${xmlEscape(sourceMetadata.calculated)}`;
@@ -2900,6 +2913,7 @@ FILE_GROUPS.forEach(groupKey => {
         previews[groupKey] = null;
         searchableLayers = searchableLayers.filter(e => e.routeLabel !== groupKey);
       }
+      populateMaxiMapStatuses();
       renderDatasetColorLegend(FILE_GROUPS.flatMap(key => previews[key]?.colorEntries || []));
       const remainingBounds = FILE_GROUPS.flatMap(k => previews[k] ? previews[k].bounds : []);
       if (remainingBounds.length && map) map.fitBounds(remainingBounds, { padding: [30, 30] });
@@ -2922,9 +2936,14 @@ async function previewGroup(groupKey) {
     if (!map) initMap();
     if (previews[groupKey]) { layerGroup.removeLayer(previews[groupKey].layer); previews[groupKey] = null; }
     searchableLayers = searchableLayers.filter(e => e.routeLabel !== groupKey); // ล้างรายการเก่าของฝั่งนี้
+    populateMaxiMapStatuses();
 
     const label = GROUP_LABELS[groupKey];
+    const previewLayerGroup = layerGroup;
     const texts = await Promise.all(files.map(f => readKmlOrKmzText(f)));
+    const currentFiles = filesForGroup(groupKey);
+    if (layerGroup !== previewLayerGroup || currentFiles.length !== files.length ||
+        currentFiles.some((file, index) => file !== files[index])) return;
     const lines = texts.flatMap((t, i) => parseKML(t, files[i]?.name || '').map(l => {
       l.sourceFile = files[i]?.name || '';
       l.sourceDatasetId = `local:${i}:${l.sourceFile}`;
@@ -2941,13 +2960,14 @@ async function previewGroup(groupKey) {
         L.polyline(ll, { color: l.sourceColor || GROUP_COLORS[groupKey], weight: 4, opacity: 0.9 }),
         () => lineInfoPopup(label, l, len)
       )
-        .bindTooltip(placemarkDisplayText(l), { sticky: true })
-        .addTo(group);
+        .bindTooltip(placemarkDisplayText(l), { sticky: true });
+      if (isMaxiMapRouteEnabled(l)) polyline.addTo(group);
       bounds.push(...ll);
-      searchableLayers.push({ name: placemarkDisplayText(l), routeLabel: groupKey, layer: polyline, bounds: ll });
+      searchableLayers.push({ name: placemarkDisplayText(l), routeLabel: groupKey, layer: polyline, bounds: ll, previewLine: l });
     });
     group.addTo(layerGroup);
     previews[groupKey] = { layer: group, bounds, colorEntries };
+    populateMaxiMapStatuses();
     renderDatasetColorLegend(FILE_GROUPS.flatMap(key => previews[key]?.colorEntries || []));
 
     const allBounds = FILE_GROUPS.flatMap(k => previews[k] ? previews[k].bounds : []);
@@ -2988,6 +3008,7 @@ function segmentStatusPopup(seg, idx) {
 
 function drawResults(resB) {
   initMap();
+  populateMaxiMapStatuses();
   aggregateResultMode = resB.segments.length > LARGE_RESULT_THRESHOLD;
   const bounds = L.latLngBounds();
   if (aggregateResultMode) {
@@ -3000,7 +3021,7 @@ function drawResults(resB) {
         segmentIndex: index
       };
     });
-    renderAggregateResults(resB.segments, true);
+    renderAggregateResults(resB.segments.filter(isMaxiMapRouteEnabled), true);
     map.on('click', handleAggregateMapClick);
     return;
   }
@@ -3014,9 +3035,11 @@ function drawResults(resB) {
       opacity: isRemove ? 0.85 : (seg.status === 'same' ? 0.9 : 1),
       dashArray: isRemove ? '2,7' : (seg.status === 'same' ? '10,6' : null)
     }), () => segmentStatusPopup(seg, idx))
-      .bindTooltip(placemarkDisplayText(seg), { sticky: true })
-      .addTo(layerGroup);
-    ll.forEach(point => bounds.extend(point));
+      .bindTooltip(placemarkDisplayText(seg), { sticky: true });
+    if (isMaxiMapRouteEnabled(seg)) {
+      polyline.addTo(layerGroup);
+      ll.forEach(point => bounds.extend(point));
+    }
     seg._mapLayer = polyline; // let the report table (card 4) jump to this segment on click
     seg._mapBounds = ll;
     searchableLayers.push({ name: placemarkDisplayText(seg), routeLabel: `${seg.status === 'remove' ? 'C+D' : seg.status === 'same' ? 'A+B∩C+D' : 'A+B'} · ${m.th}`, layer: polyline, bounds: ll });
@@ -3082,6 +3105,7 @@ function renderSourceColorOverlay(lines = []) {
 // interactive Leaflet layers. Calculations and exports still use every segment.
 function renderAggregateResults(segments, fitBounds = false) {
   if (!aggregateResultMode || !layerGroup) return;
+  if (aggregateSelectionLayer) closeRouteDetail();
   layerGroup.clearLayers();
   aggregateSelectionLayer = null;
   const grouped = new Map();
@@ -3155,7 +3179,7 @@ function findAggregateSegmentAt(latlng) {
   let best = null;
   let bestDistance = tolerance;
   state.segmentsB.forEach((seg, index) => {
-    if (!aggregateSegmentIsVisible(seg, filters)) return;
+    if (!isMaxiMapRouteEnabled(seg) || !aggregateSegmentIsVisible(seg, filters)) return;
     const [minLon, minLat, maxLon, maxLat] = aggregateHitBounds(seg);
     if (pt[0] < minLon - padLon || pt[0] > maxLon + padLon || pt[1] < minLat - padLat || pt[1] > maxLat + padLat) return;
     for (let i = 0; i < seg.coords.length - 1; i++) {
@@ -3170,7 +3194,7 @@ function findAggregateSegmentAt(latlng) {
 }
 
 function showAggregateSegment(seg, index, popupLatLng = null) {
-  if (!map || !layerGroup || !seg) return;
+  if (!map || !layerGroup || !seg || !isMaxiMapRouteEnabled(seg)) return;
   if (aggregateSelectionLayer && layerGroup.hasLayer(aggregateSelectionLayer)) {
     layerGroup.removeLayer(aggregateSelectionLayer);
   }
@@ -3542,7 +3566,7 @@ document.getElementById('reportBody').addEventListener('click', (e) => {
   const row = e.target.closest('tr.reportRow');
   if (!row) return;
   const seg = state.segmentsB[parseInt(row.dataset.idx, 10)];
-  if (!seg || !map) return;
+  if (!seg || !map || !isMaxiMapRouteEnabled(seg)) return;
   const segmentBounds = seg._mapBounds || toLatLngs(seg.coords);
   if (!segmentBounds.length) return;
   map.fitBounds(segmentBounds, { padding: [60, 60], maxZoom: 18 });
@@ -3697,6 +3721,67 @@ function getSegCableStatus(seg) {
   const v = (seg.cableStatus || '').trim();
   return v || '(ไม่ระบุ)';
 }
+
+function isMaxiMapRouteEnabled(line) {
+  return maxiMapStatuses === null || !isMaxiSourceLine(line) || maxiMapStatuses.has(getSegCableStatus(line));
+}
+
+const maxiMapStatusOptions = document.getElementById('maxiMapStatusOptions');
+const maxiMapShowAll = document.getElementById('maxiMapShowAll');
+const maxiMapHideAll = document.getElementById('maxiMapHideAll');
+
+function populateMaxiMapStatuses() {
+  const statuses = new Set();
+  for (const lines of [state.segmentsB, state.mapSourceLines || []]) {
+    for (const line of lines) {
+      if (isMaxiSourceLine(line)) statuses.add(getSegCableStatus(line));
+    }
+  }
+  for (const { previewLine } of searchableLayers) {
+    if (previewLine && isMaxiSourceLine(previewLine)) statuses.add(getSegCableStatus(previewLine));
+  }
+  const sorted = [...statuses].sort((a, b) => a.localeCompare(b, 'th'));
+  maxiMapStatusOptions.innerHTML = sorted.length
+    ? sorted.map(status => `<label><input type="checkbox" value="${xmlEscape(status)}" ${maxiMapStatuses === null || maxiMapStatuses.has(status) ? 'checked' : ''}> ${xmlEscape(status)}</label>`).join('')
+    : 'ยังไม่มีข้อมูล Maxi';
+  maxiMapShowAll.disabled = maxiMapHideAll.disabled = sorted.length === 0;
+}
+
+function setMapRouteVisible(layer, group, visible) {
+  if (visible === group.hasLayer(layer)) return;
+  if (visible) {
+    group.addLayer(layer);
+  } else {
+    if (selectedRouteLayer?.layer === layer) closeRouteDetail();
+    group.removeLayer(layer);
+  }
+}
+
+function changeMaxiMapStatuses(selection) {
+  maxiMapStatuses = selection;
+  for (const input of maxiMapStatusOptions.querySelectorAll('input')) {
+    input.checked = selection === null || selection.has(input.value);
+  }
+  for (const { previewLine, layer, routeLabel } of searchableLayers) {
+    if (previewLine && previews[routeLabel]) {
+      setMapRouteVisible(layer, previews[routeLabel].layer, isMaxiMapRouteEnabled(previewLine));
+    }
+  }
+  if (state.segmentsB.length) {
+    const filters = currentAggregateFilters();
+    updateResultMap(state.segmentsB.filter(seg => aggregateSegmentIsVisible(seg, filters)));
+  }
+  hideSearchResults();
+  window.dispatchEvent(new Event('permissionout:maxi-map-status-changed'));
+}
+
+maxiMapStatusOptions.addEventListener('change', () => {
+  const checked = [...maxiMapStatusOptions.querySelectorAll('input:checked')].map(input => input.value);
+  changeMaxiMapStatuses(new Set(checked));
+});
+maxiMapShowAll.addEventListener('click', () => changeMaxiMapStatuses(null));
+maxiMapHideAll.addEventListener('click', () => changeMaxiMapStatuses(new Set()));
+
 function populateCableStatusFilter() {
   const container = document.getElementById('cableStatusFilter');
   if (!container) return;
@@ -3748,6 +3833,27 @@ function segmentMatchesReportFilters(seg, selectedProvinces = getSelectedProvinc
   const overlapOk = activeOverlaps[OVERLAP_META[seg.overlapType] ? seg.overlapType : 'none'];
   return provOk && officeOk && overlapOk && matchesMaxiFileFilters(seg, selectedCableStatuses, activeCategories);
 }
+function updateResultMap(matching, fitMapToSelection = false) {
+  if (!map || !layerGroup) return;
+  const visible = matching.filter(isMaxiMapRouteEnabled);
+  if (aggregateResultMode) {
+    renderAggregateResults(visible, fitMapToSelection);
+    return;
+  }
+  const visibleSegments = new Set(visible);
+  for (const seg of state.segmentsB) {
+    if (seg._mapLayer) setMapRouteVisible(seg._mapLayer, layerGroup, visibleSegments.has(seg));
+  }
+  if (fitMapToSelection && visible.length) {
+    const bounds = L.latLngBounds();
+    visible.forEach(seg => {
+      const points = seg._mapBounds || toLatLngs(seg.coords);
+      points.forEach(point => bounds.extend(point));
+    });
+    if (bounds.isValid()) map.fitBounds(bounds, { padding: [48, 48], maxZoom: 12 });
+  }
+}
+
 function applyProvinceFilter(fitMapToSelection = false) {
   window.permissionOutShowPeaOffice?.(selectedPeaOfficeId());
   const selectedProvinces = getSelectedProvinces();
@@ -3757,34 +3863,10 @@ function applyProvinceFilter(fitMapToSelection = false) {
   const officeText = officeSelect?.value ? officeSelect.options[officeSelect.selectedIndex]?.text : '';
   const hasScope = regions.length > 0;
   const selectedText = province || `ทุกจังหวัดใน ${regionSelectionLabel(regions)}`;
-  const active = getActiveStatuses();
-  const activeOverlaps = getActiveOverlaps();
-  const selectedCableStatuses = getSelectedCableStatuses();
-  const activeCategories = getActiveCategories();
-  const matching = [];
-  state.segmentsB.forEach(seg => {
-    const statusOk = active[STATUS_META[seg.status] ? seg.status : 'new'];
-    const match = statusOk && segmentMatchesReportFilters(seg, selectedProvinces, activeOverlaps, selectedCableStatuses, activeCategories);
-    if (match) matching.push(seg);
-    if (!aggregateResultMode && seg._mapLayer && typeof layerGroup !== 'undefined' && layerGroup) {
-      if (match) {
-        if (!layerGroup.hasLayer(seg._mapLayer)) seg._mapLayer.addTo(layerGroup);
-  } else if (layerGroup.hasLayer(seg._mapLayer)) {
-        layerGroup.removeLayer(seg._mapLayer);
-      }
-    }
-  });
-  if (aggregateResultMode) renderAggregateResults(matching, fitMapToSelection);
-  else if (fitMapToSelection && map && matching.length) {
-    const bounds = L.latLngBounds();
-    matching.forEach(seg => {
-      const points = seg._mapBounds || toLatLngs(seg.coords);
-      points.forEach(point => bounds.extend(point));
-    });
-    if (bounds.isValid()) map.fitBounds(bounds, { padding: [48, 48], maxZoom: 12 });
-  }
-  // Result mode must mirror the report table exactly. Source lines are useful
-  // during preview, but would otherwise remain visible behind filtered results.
+  const filters = currentAggregateFilters();
+  const matching = state.segmentsB.filter(seg => aggregateSegmentIsVisible(seg, filters));
+  updateResultMap(matching, fitMapToSelection);
+  // Source lines would otherwise remain visible behind filtered results.
   clearSourceColorOverlay();
   buildReportTable();
   const shown = matching.length;
@@ -3797,7 +3879,7 @@ function applyProvinceFilter(fitMapToSelection = false) {
   reportCard?.classList.toggle('area-filter-pending', !hasScope);
   const prompt = document.getElementById('peaScopePrompt');
   if (prompt) prompt.hidden = hasScope;
-  const selectedStatuses = selectedCableStatuses;
+  const selectedStatuses = filters.cableStatuses;
   const showAllStatus = selectedStatuses.length === 0 || selectedStatuses.includes('__ALL__');
   const statusCnt = document.getElementById('cableStatusFilterCount');
   if (statusCnt) statusCnt.textContent = showAllStatus ? 'ทุก Status' : `เลือก: ${selectedStatuses.filter(s => s !== '__ALL__').join(', ')}`;
@@ -3808,7 +3890,7 @@ function applyProvinceFilter(fitMapToSelection = false) {
       'ready-access': 'Ready Access',
       customer: 'Customer'
     };
-    const categoryText = Object.keys(activeCategories).filter(key => activeCategories[key]).map(key => selectedCategoryLabels[key]).join(', ') || 'ไม่มีประเภทที่เลือก';
+    const categoryText = Object.keys(filters.categories).filter(key => filters.categories[key]).map(key => selectedCategoryLabels[key]).join(', ') || 'ไม่มีประเภทที่เลือก';
     mapStatus.textContent = `แสดง ${shown.toLocaleString('th-TH')} จาก ${state.segmentsB.length.toLocaleString('th-TH')} ช่วง · ประเภทข้อมูล: ${categoryText}`;
   }
   recomputeAll();
@@ -6139,12 +6221,15 @@ function clearAll() {
   // Reset analysis state
   state = { totalA: 0, totalB: 0, nonOverlapB: 0, segmentsB: [], mapSourceLines: [], removedA: 0, removedB: 0 };
   previews = { BASE: null, COMPARE: null };
+  aggregateResultMode = false;
+  maxiMapStatuses = null;
   renderDatasetColorLegend([]);
   document.querySelectorAll('.categoryFilter').forEach(input => { input.checked = true; });
 
   // Reset map
   if (coordMarker && map) { try { map.removeLayer(coordMarker); } catch (e) { /* ignore */ } coordMarker = null; }
   initMap();
+  populateMaxiMapStatuses();
   document.getElementById('mapStatus').textContent = 'แสดงทันทีเมื่อนำเข้าไฟล์ — คลิกเส้นเพื่อดูข้อมูล';
   document.getElementById('execMeta').textContent = '— รอผลวิเคราะห์ —';
 
@@ -6205,6 +6290,7 @@ function hideSearchResults() {
 }
 
 function goToSearchResult(item) {
+  if (!isSearchRouteVisible(item, currentAggregateFilters())) return;
   const bounds = item.bounds || (item.segment ? toLatLngs(item.segment.coords) : []);
   if (bounds.length) map.fitBounds(bounds, { padding: [60, 60], maxZoom: 18 });
   if (item.segment) showAggregateSegment(item.segment, item.segmentIndex);
@@ -6213,6 +6299,18 @@ function goToSearchResult(item) {
   } catch (e) { /* layer no longer attached (e.g. after re-analysis) — bounds already zoomed, safe to ignore */ }
   hideSearchResults();
   mapSearchInput.value = item.name;
+}
+
+function isSearchRouteVisible(item, filters) {
+  if (item.segment) return isMaxiMapRouteEnabled(item.segment) && aggregateSegmentIsVisible(item.segment, filters);
+  return Boolean(item.layer && map?.hasLayer(item.layer));
+}
+
+function findVisibleSearchRoutes(query) {
+  const filters = currentAggregateFilters();
+  return searchableLayers.filter(item =>
+    (item.name || '').toLowerCase().includes(query) && isSearchRouteVisible(item, filters)
+  );
 }
 
 // แปลงข้อความเป็นพิกัด lat, lon (รองรับ "13.7, 100.5" / "13.7 100.5" / มีตัวอักษร N/E ปนได้)
@@ -6270,7 +6368,7 @@ mapSearchInput.addEventListener('input', () => {
   if (!raw) { hideSearchResults(); return; }
   const coord = parseLatLon(raw);
   const q = raw.toLowerCase();
-  const matches = searchableLayers.filter(item => (item.name || '').toLowerCase().includes(q));
+  const matches = findVisibleSearchRoutes(q);
   renderSearchResults(matches, coord);
 });
 
@@ -6281,7 +6379,7 @@ mapSearchInput.addEventListener('keydown', (e) => {
     const coord = parseLatLon(raw);
     if (coord) { goToCoord(coord.lat, coord.lon); return; }
     const q = raw.toLowerCase();
-    const matches = searchableLayers.filter(item => (item.name || '').toLowerCase().includes(q));
+    const matches = findVisibleSearchRoutes(q);
     if (matches.length > 0) goToSearchResult(matches[0]);
     else renderSearchResults(matches, null);
   } else if (e.key === 'Escape') {
@@ -6294,6 +6392,29 @@ document.addEventListener('click', (e) => {
 });
 
 const mod1Layout = document.querySelector('.layout');
+const mod1SidebarToggle = document.getElementById('mod1SidebarToggle');
+const mod1SidebarKey = 'permission-out:mod1-sidebar-collapsed';
+
+function setMod1SidebarCollapsed(collapsed) {
+  document.documentElement.classList.toggle('mod1-sidebar-collapsed', collapsed);
+  const label = collapsed ? 'แสดงเมนูด้านซ้าย' : 'ซ่อนเมนูด้านซ้าย';
+  mod1SidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+  mod1SidebarToggle.setAttribute('aria-label', label);
+  mod1SidebarToggle.title = label;
+  if (map) map.invalidateSize();
+}
+
+try {
+  setMod1SidebarCollapsed(sessionStorage.getItem(mod1SidebarKey) === 'true');
+} catch {
+  setMod1SidebarCollapsed(false);
+}
+mod1SidebarToggle.addEventListener('click', () => {
+  const collapsed = mod1SidebarToggle.getAttribute('aria-expanded') === 'true';
+  setMod1SidebarCollapsed(collapsed);
+  try { sessionStorage.setItem(mod1SidebarKey, String(collapsed)); } catch { /* Storage is optional. */ }
+});
+
 const mapFocusToggle = document.getElementById('mapFocusToggle');
 const mapFocusKey = 'permission-out.mod1.mapFocus';
 function setMapFocus(focused, persist = true) {
@@ -6321,9 +6442,9 @@ document.addEventListener('DOMContentLoaded', () => { initMap(); populateProvinc
 </script>
 <script src="bootstrap.js"></script>
 <script src="vendor/supabase.js"></script>
-<script src="production.js?v=20260923-external-comparison"></script>
+<script src="production.js?v=20261106-maxi-map-status"></script>
 <script src="admin-users.js?v=20260723-auth-admin"></script>
 <script src="admin-data.js?v=20260723-data-versioning"></script>
-<script src="ux-refresh.js?v=20260909-electricity-area-label"></script>
+<script src="ux-refresh.js?v=20261106-electricity-area-menu"></script>
 </body>
 </html>
