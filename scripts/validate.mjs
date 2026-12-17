@@ -416,9 +416,11 @@ for (const marker of ['publishInFlight', 'finally', "safeError('publish')", 'Pro
   if (!adminData.includes(marker)) throw new Error(`Admin data defect fix marker is missing: ${marker}`);
 }
 if (adminData.includes('error.message') || adminData.includes('payload.error?.message')) throw new Error('Raw admin-data errors must not reach the DOM');
-if (!production.includes('visibleModalFocusable') || !production.includes('setModalBackgroundInert') || !production.includes("e.key !== 'Tab'") || !production.includes('node.inert = true')) throw new Error('Modal focus trap and inert handling are missing');
+if (!production.includes('visibleModalFocusable') || !production.includes('setModalBackgroundInert') || !production.includes("e.key !== 'Tab'") || !production.includes("node.setAttribute('inert', '')") || !production.includes('node.inert = true')) throw new Error('Modal focus trap and inert handling are missing');
+if (!production.includes('immediateFocusTarget') || !adminData.includes("retry.addEventListener('click', () => loadDatasets())")) throw new Error('Immediate modal focus or admin-data retry handling is missing');
+if (!productionCss.includes('.app-modal .modal-close') || !productionCss.includes('padding:0!important')) throw new Error('Modal accessibility sizing override is missing');
 if (production.includes('setTimeout(() => body.querySelector') || production.includes('focus(), 20')) throw new Error('Modal focus must be immediate');
-if (!productionCss.includes('@media(max-width:720px){.app-modal') || !productionCss.includes('min-width:44px') || !adminDataCss.includes('@media(max-width:720px){.app-modal-data{width:100%')) throw new Error('Mobile modal sizing or close target marker is missing');
+if (!productionCss.includes('@media(max-width:720px){.app-backdrop{padding:0!important}') || !productionCss.includes('.app-modal,.app-backdrop .app-modal.app-modal-data') || !productionCss.includes('min-width:44px') || !adminDataCss.includes('@media(max-width:720px){.app-modal-data{width:100%')) throw new Error('Mobile modal sizing or close target marker is missing');
 if (!html.includes('admin-data.css?v=20261217-admin-data-v2') || !html.includes('admin-data.js?v=20261217-admin-data-v2')) throw new Error('Admin data asset query strings are stale');
 for (const marker of ['workflow-nav', 'dataset-drawer', 'workspace-view-tabs', 'advanced-settings', 'has-analysis']) {
   if (!uxRefresh.includes(marker)) throw new Error(`UX refresh marker is missing: ${marker}`);
