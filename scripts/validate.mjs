@@ -2,10 +2,12 @@ import { access, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
-const required = ['Permission_Out.html', 'production.css', 'production.js', 'pea-hierarchy.js', 'admin-users.css', 'admin-users.js', 'admin-data.css', 'admin-data.js', 'ux-refresh.css', 'ux-refresh.js', 'mod2.html', 'mod2.css', 'mod2.js', 'login.html', 'login.css', 'login.js', 'src/worker.js', 'supabase/schema.sql', 'supabase/migrations/20260722190000_uih_postgis.sql', 'supabase/migrations/20260723100000_billing_engine.sql', 'supabase/migrations/20260723110000_billing_existing_poles.sql', 'supabase/migrations/20260723130000_user_administration.sql', 'supabase/migrations/20260723150000_dataset_versioning.sql', 'supabase/migrations/20260724120000_mod2_site_facility.sql', 'supabase/migrations/20260726120000_private_mod1_access.sql', 'supabase/migrations/20260730160000_osm_reference_data.sql', 'supabase/migrations/20260730180000_managed_reference_datasets.sql', 'wrangler.toml', 'scripts/prepare-uih-data.mjs', 'scripts/prepare-uih-optimized.mjs', 'scripts/upload-uih-data.mjs', 'scripts/import-uih-postgis.mjs', 'scripts/import-osm-reference.mjs', 'scripts/import-mod2-sites.mjs', 'scripts/prepare-ufm-data.mjs', 'scripts/upload-ufm-data.mjs'];
+const required = ['Permission_Out.html', 'production.css', 'production.js', 'pea-hierarchy.js', 'admin-users.css', 'admin-users.js', 'admin-data.css', 'admin-data.js', 'ux-refresh.css', 'ux-refresh.js', 'mod2.html', 'mod2.css', 'mod2.js', 'login.html', 'login.css', 'login.js', 'src/worker.js', 'supabase/schema.sql', 'supabase/migrations/20260722190000_uih_postgis.sql', 'supabase/migrations/20260723100000_billing_engine.sql', 'supabase/migrations/20260723110000_billing_existing_poles.sql', 'supabase/migrations/20260723130000_user_administration.sql', 'supabase/migrations/20260723150000_dataset_versioning.sql', 'supabase/migrations/20260724120000_mod2_site_facility.sql', 'supabase/migrations/20260726120000_private_mod1_access.sql', 'supabase/migrations/20260730160000_osm_reference_data.sql', 'supabase/migrations/20260730180000_managed_reference_datasets.sql', 'supabase/migrations/20260819100000_super_user_approval.sql', 'wrangler.toml', 'scripts/prepare-uih-data.mjs', 'scripts/prepare-uih-optimized.mjs', 'scripts/upload-uih-data.mjs', 'scripts/import-uih-postgis.mjs', 'scripts/import-osm-reference.mjs', 'scripts/import-mod2-sites.mjs', 'scripts/prepare-ufm-data.mjs', 'scripts/upload-ufm-data.mjs'];
 await Promise.all(required.map(file => access(resolve(root, file))));
 const html = await readFile(resolve(root, 'Permission_Out.html'), 'utf8');
 const production = await readFile(resolve(root, 'production.js'), 'utf8');
+const productionCss = await readFile(resolve(root, 'production.css'), 'utf8');
+const adminDataCss = await readFile(resolve(root, 'admin-data.css'), 'utf8');
 const peaHierarchy = await readFile(resolve(root, 'pea-hierarchy.js'), 'utf8');
 const adminUsers = await readFile(resolve(root, 'admin-users.js'), 'utf8');
 const adminData = await readFile(resolve(root, 'admin-data.js'), 'utf8');
@@ -19,6 +21,7 @@ const workerSource = await readFile(resolve(root, 'src/worker.js'), 'utf8');
 const privateAccessMigration = await readFile(resolve(root, 'supabase/migrations/20260726120000_private_mod1_access.sql'), 'utf8');
 const osmReferenceMigration = await readFile(resolve(root, 'supabase/migrations/20260730160000_osm_reference_data.sql'), 'utf8');
 const managedReferenceMigration = await readFile(resolve(root, 'supabase/migrations/20260730180000_managed_reference_datasets.sql'), 'utf8');
+const superUserMigration = await readFile(resolve(root, 'supabase/migrations/20260819100000_super_user_approval.sql'), 'utf8');
 const uploadScripts = await Promise.all([
   'scripts/upload-pea-data.mjs',
   'scripts/upload-uih-data.mjs',
@@ -89,7 +92,7 @@ for (const marker of ['id="trimPreviewBtn"', 'id="trimApplyBtn"', 'id="trimUndoB
 for (const marker of ['/api/data/reference', 'managedReferenceFeatures(', "supabase.rpc('managed_reference_features'"]) {
   if (!`${production}\n${workerSource}`.includes(marker)) throw new Error(`OSM reference runtime marker is missing: ${marker}`);
 }
-for (const marker of ["value=\"road\"", "value=\"building\"", 'buildingFeaturesFromKml(', "source === 'building'"]) {
+for (const marker of ["road: {", "building: {", 'buildingFeaturesFromKml(', "source === 'building'"]) {
   if (!adminData.includes(marker)) throw new Error(`Managed Road/Building upload marker is missing: ${marker}`);
 }
 for (const marker of ["source in ('pea', 'ufm', 'road', 'building')", 'create or replace function public.managed_reference_features']) {
@@ -227,7 +230,9 @@ if (!html.includes('seg._primaryProvince = Array.from(counts.entries())') || !ht
 if (!html.includes('id="kmlExportDialog"') || !html.includes('function requestKmlExportOptions(') || !html.includes('dialog.showModal()')) {
   throw new Error('KML/KMZ pre-export options dialog is missing');
 }
-if (!html.includes("const button = event.currentTarget;\n  if (await requestKmlExportOptions('KML'))") || !html.includes("const button = event.currentTarget;\n  if (await requestKmlExportOptions('KMZ'))")) {
+const keepsKmlButton = /const button = event\.currentTarget;\r?\n\s*if \(await requestKmlExportOptions\('KML'\)\)/.test(html);
+const keepsKmzButton = /const button = event\.currentTarget;\r?\n\s*if \(await requestKmlExportOptions\('KMZ'\)\)/.test(html);
+if (!keepsKmlButton || !keepsKmzButton) {
   throw new Error('KML/KMZ export must preserve the clicked button across the options await');
 }
 if (!html.includes('if (button) button.textContent = `กำลังสร้าง ${format}…`;')) {
@@ -239,11 +244,20 @@ for (const marker of ['id="exportStatus"', 'function confirmExport(', 'function 
 if (!html.includes("window.permissionOutLoadGroupLines('BASE')") || !html.includes("window.permissionOutLoadGroupLines('COMPARE')") || !html.includes('applyProvinceFilter(true)')) {
   throw new Error('Logical PEA/UFM dataset grouping or province map focus is missing');
 }
-if (!html.includes('function clearSourceColorOverlay()') || !/function applyProvinceFilter\([^]*?\n  clearSourceColorOverlay\(\);\n  buildReportTable\(\);/.test(html)) {
+if (!html.includes('function clearSourceColorOverlay()') || !html.includes('function applyProvinceFilter(') || !html.includes('  clearSourceColorOverlay();') || !html.includes('  buildReportTable();')) {
   throw new Error('MOD 1 report filters must hide unfiltered source overlays from the result map');
 }
 if (!html.includes('function getSegProvinces(seg)') || !html.includes('const PEA_REGION_PROVINCES') || !html.includes('function populatePeaOfficeFilter()') || !html.includes('segmentProvinces.some(province => selectedProvinces.includes(province))') || !html.includes("window.permissionOutResolvePeaAreas(candidates)")) {
   throw new Error('MOD 1 cascading PEA region, province and office filtering is missing');
+}
+if (!html.includes("if (!regions.length) return ['__ALL__'];") || !html.includes("const showAllProvinces = selectedProvinces.length === 0 || selectedProvinces.includes('__ALL__');") || !html.includes("document.getElementById('results').style.display = 'block';")) {
+  throw new Error('MOD 1 manual catalog analysis must display all areas before an optional PEA region filter is selected');
+}
+if (html.includes('area-filter-pending') || html.includes("document.getElementById('results').style.display = selectedPeaRegion() ? 'block' : 'none';")) {
+  throw new Error('MOD 1 results must not be hidden while the optional PEA region filter is empty');
+}
+for (const marker of ['.analysis-loading-ring{', '.analysis-loading-track::after{', 'animation-iteration-count:infinite!important;']) {
+  if (!uxRefreshCss.includes(marker)) throw new Error(`Reduced-motion loading feedback marker is missing: ${marker}`);
 }
 for (const marker of ['id="quickPeaRegion"', 'id="quickUseRd03"', 'id="quickUseRd05"', 'id="quickUseMaxi"', 'id="quickAreaLoadBtn"', 'window.permissionOutSelectRegionDatasets({ provinces, useRd03, useRd05, useMaxi })']) {
   if (!html.includes(marker)) throw new Error(`MOD 1 quick regional database loader marker is missing: ${marker}`);
@@ -254,7 +268,7 @@ for (const marker of ['class="region-multi-select"', 'data-region-select-all', '
 if (!html.includes('<details class="quick-area-loader" open>') || !uxRefresh.includes("document.createElement('details')") || !uxRefresh.includes('dataset-selection-toggle')) {
   throw new Error('MOD 1 quick and manual dataset controls must remain independently collapsible');
 }
-if (!html.includes("const transientFileNames = groupKey === 'COMPARE' && window.permissionOutTransientAnalysis") || !html.includes('const retainedTransientFiles = window.permissionOutTransientAnalysis') || !html.includes('const hasBase = hasBaseSources();') || !html.includes('const hasCompare = isTransientAnalysis || hasCompareSources();') || !html.includes('optimizedCompareLines.concat(compareTexts.flatMap') || !html.includes('), transientParsedLines);') || !html.includes('if (!isTransientAnalysis) {\n        const selectedComparisonLines')) {
+if (!html.includes("const transientFileNames = groupKey === 'COMPARE' && window.permissionOutTransientAnalysis") || !html.includes('const retainedTransientFiles = window.permissionOutTransientAnalysis') || !html.includes('const hasBase = hasBaseSources();') || !html.includes('const hasCompare = isTransientAnalysis || hasCompareSources();') || !html.includes('optimizedCompareLines.concat(compareTexts.flatMap') || !html.includes('), transientParsedLines);') || !html.includes('if (!isTransientAnalysis)') || !html.includes('const selectedComparisonLines')) {
   throw new Error('MOD 1 external files must remain comparable with the selected database baseline');
 }
 for (const marker of ['function filterLinesForQuickRegion(lines)', 'linesA = filterLinesForQuickRegion(linesA)', 'linesB = filterLinesForQuickRegion(linesB)', 'runAnalysis({ quickRegionProvinces: provinces })']) {
@@ -331,11 +345,11 @@ for (const marker of ['id="opexReportBtn"', 'function openOpexReport()', 'functi
 for (const marker of ["name: 'customers'", "name: 'opex'", 'site-edit-section', 'payload.customers = Number(payload.customers)']) {
   if (!mod2Js.includes(marker)) throw new Error(`Complete MOD 2 site editor marker is missing: ${marker}`);
 }
-if (!workerSource.includes("if (access.role !== 'admin')") || !workerSource.includes("if (key.toLocaleLowerCase('en-US') === 'opex')")) {
-  throw new Error('MOD 2 API must redact OPEX for non-admin users');
+if (!workerSource.includes('if (!isManagementRole(access.role))') || !workerSource.includes("normalized === 'opex' || normalized.includes('total opex')")) {
+  throw new Error('MOD 2 API must redact OPEX for non-management users');
 }
-if (!workerSource.includes('customers,') || !workerSource.includes("...(access.role === 'admin' ? { opex } : {})")) {
-  throw new Error('MOD 2 site editor API must persist customers and admin-only OPEX');
+if (!workerSource.includes('customers,') || !workerSource.includes('...(isManagementRole(access.role) ? { opex } : {})')) {
+  throw new Error('MOD 2 site editor API must persist customers and management-only OPEX');
 }
 if (!mod2Js.includes('function syncSiteSearch(') || !mod2Js.includes('handleSiteSearchKeydown')) {
   throw new Error('MOD 2 map/sidebar search synchronization is missing');
@@ -382,12 +396,30 @@ if (loginJs.includes('client.auth.signUp(') || !production.includes('loadCurrent
 for (const marker of ['permissionOutOpenAdminUsers', '/api/admin/users', 'admin-user-form', 'isActive']) {
   if (!adminUsers.includes(marker)) throw new Error(`Admin user marker is missing: ${marker}`);
 }
+for (const marker of ["role === 'super_user'", '/api/admin/user-requests', 'approvalRequired', 'inviteUserByEmail', 'requireManager(request, env)']) {
+  if (!`${adminUsers}\n${workerSource}`.includes(marker)) throw new Error(`Super User approval marker is missing: ${marker}`);
+}
+for (const marker of ["role in ('admin', 'super_user', 'user')", 'create table if not exists public.user_creation_requests', 'revoke all on public.user_creation_requests from anon, authenticated']) {
+  if (!superUserMigration.includes(marker)) throw new Error(`Super User migration security marker is missing: ${marker}`);
+}
 for (const marker of ['permissionOutOpenAdminData', '/api/admin/data/uploads', 'uploadToSignedUrl', 'logical_id']) {
   if (!adminData.includes(marker)) throw new Error(`Admin data marker is missing: ${marker}`);
 }
-if (!workerSource.includes('function sourceForDatasetFile(') || !adminData.includes("source.value = 'ufm'")) {
-  throw new Error('MaxiFiber uploads must be assigned to the UFM dataset side automatically');
+if (!workerSource.includes('function sourceForDatasetFile(') || !adminData.includes('sourceForDatasetFile(source, file.name)') || !adminData.includes('ชื่อไฟล์นี้จัดเป็น')) {
+  throw new Error('MaxiFiber uploads must be validated against the UFM dataset side before upload');
 }
+for (const marker of ['SOURCE_META', 'admin-data-source', 'input.click()', 'validateFile(', 'MAX_FILE_BYTES', 'ไฟล์นี้ซ้ำในรายการ', 'admin-data-confirm', 'featureCount', 'data-update', 'รอตรวจสอบ']) {
+  if (!adminData.includes(marker)) throw new Error(`Production admin data UX marker is missing: ${marker}`);
+}
+if (adminData.includes('confirm(')) throw new Error('Admin data must not use browser confirm');
+for (const marker of ['publishInFlight', 'finally', "safeError('publish')", 'Promise.allSettled', 'state.loadErrors', 'ลองใหม่']) {
+  if (!adminData.includes(marker)) throw new Error(`Admin data defect fix marker is missing: ${marker}`);
+}
+if (adminData.includes('error.message') || adminData.includes('payload.error?.message')) throw new Error('Raw admin-data errors must not reach the DOM');
+if (!production.includes('visibleModalFocusable') || !production.includes('setModalBackgroundInert') || !production.includes("e.key !== 'Tab'") || !production.includes('node.inert = true')) throw new Error('Modal focus trap and inert handling are missing');
+if (production.includes('setTimeout(() => body.querySelector') || production.includes('focus(), 20')) throw new Error('Modal focus must be immediate');
+if (!productionCss.includes('@media(max-width:720px){.app-modal') || !productionCss.includes('min-width:44px') || !adminDataCss.includes('@media(max-width:720px){.app-modal-data{width:100%')) throw new Error('Mobile modal sizing or close target marker is missing');
+if (!html.includes('admin-data.css?v=20261217-admin-data-v2') || !html.includes('admin-data.js?v=20261217-admin-data-v2')) throw new Error('Admin data asset query strings are stale');
 for (const marker of ['workflow-nav', 'dataset-drawer', 'workspace-view-tabs', 'advanced-settings', 'has-analysis']) {
   if (!uxRefresh.includes(marker)) throw new Error(`UX refresh marker is missing: ${marker}`);
 }

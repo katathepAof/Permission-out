@@ -93,6 +93,33 @@
   modalRoot.innerHTML = '<div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="appModalTitle"><div class="modal-head"><div><h2 id="appModalTitle"></h2><p id="appModalSubtitle"></p></div><button class="modal-close" type="button" aria-label="ปิด">×</button></div><div class="modal-body" id="appModalBody"></div></div>';
   document.body.appendChild(modalRoot);
   let modalLocked = false;
+  let modalBackgroundState = [];
+  const modalFocusableSelector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  function visibleModalFocusable() {
+    return [...modalRoot.querySelectorAll(modalFocusableSelector)].filter(node => {
+      const style = getComputedStyle(node);
+      return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+    });
+  }
+  function setModalBackgroundInert(active) {
+    if (active) {
+      if (modalBackgroundState.length) return;
+      modalBackgroundState = [...document.body.children]
+        .filter(node => node !== modalRoot && node !== toastStack)
+        .map(node => ({ node, inert: node.inert, ariaHidden: node.getAttribute('aria-hidden') }));
+      for (const { node } of modalBackgroundState) {
+        if ('inert' in node) node.inert = true;
+        else node.setAttribute('aria-hidden', 'true');
+      }
+    } else {
+      for (const { node, inert, ariaHidden } of modalBackgroundState) {
+        if ('inert' in node) node.inert = inert;
+        if (ariaHidden === null) node.removeAttribute('aria-hidden');
+        else node.setAttribute('aria-hidden', ariaHidden);
+      }
+      modalBackgroundState = [];
+    }
+  }
   const toastStack = document.createElement('div');
   toastStack.className = 'toast-stack';
   document.body.appendChild(toastStack);
@@ -1126,17 +1153,34 @@
     modalRoot.querySelector('.app-modal').classList.toggle('app-modal-wide', wide);
     modalRoot.classList.toggle('is-locked', modalLocked);
     modalRoot.classList.add('is-open');
-    setTimeout(() => body.querySelector('input,button')?.focus(), 20);
+    setModalBackgroundInert(true);
+    visibleModalFocusable()[0]?.focus();
   }
 
   function closeModal(force = false) {
     if (modalLocked && !force) return;
+    const returnFocusId = modalRoot.querySelector('[data-return-focus]')?.getAttribute('data-return-focus');
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
+    setModalBackgroundInert(false);
+    if (returnFocusId) document.getElementById(returnFocusId)?.focus();
   }
   modalRoot.querySelector('.modal-close').addEventListener('click', () => closeModal());
   modalRoot.addEventListener('mousedown', e => { if (e.target === modalRoot) closeModal(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (!modalRoot.classList.contains('is-open')) return;
+    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key !== 'Tab') return;
+    const focusable = visibleModalFocusable();
+    if (!focusable.length) { e.preventDefault(); return; }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modalRoot.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modalRoot.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  });
 
   function markDirty() {
     dirty = true;
@@ -1380,7 +1424,7 @@
     const data = result.data || {};
     const metadata = authUser.app_metadata || {};
     const role = metadata.permission_out_role || data.role || 'user';
-    const normalizedRole = role === 'admin' ? 'admin' : 'user';
+    const normalizedRole = ['admin', 'super_user'].includes(role) ? role : 'user';
     const isActive = metadata.permission_out_active === undefined
       ? data.is_active !== false
       : metadata.permission_out_active !== false;
@@ -1398,18 +1442,18 @@
   }
 
   function modulePermissions(value, role = 'user') {
-    const isAdmin = role === 'admin';
+    const hasFullAccess = isManagementRole(role);
     return Object.fromEntries(MODULE_KEYS.map(key => {
       const permission = value && typeof value === 'object' ? value[key] || {} : {};
       return [key, {
-        view: isAdmin || permission.view !== false,
-        update: isAdmin || permission.update === true
+        view: hasFullAccess || permission.view !== false,
+        update: hasFullAccess || permission.update === true
       }];
     }));
   }
 
   function canAccessModule(moduleKey, action = 'view') {
-    if (currentProfile?.role === 'admin') return true;
+    if (isManagementRole(currentProfile?.role)) return true;
     const permission = currentProfile?.permissions?.[moduleKey];
     return action === 'update' ? permission?.view && permission?.update : permission?.view;
   }
@@ -1444,6 +1488,16 @@
     location.replace(target);
   }
 
+  function isManagementRole(role) {
+    return role === 'admin' || role === 'super_user';
+  }
+
+  function accountRoleLabel(role) {
+    if (role === 'admin') return 'Admin · ผู้ดูแลระบบ';
+    if (role === 'super_user') return 'Super User · ผู้ดูแลขั้นสูง';
+    return 'User · ผู้ใช้งาน';
+  }
+
   function updateAccountUI() {
     const label = document.getElementById('accountLabel');
     const meta = document.getElementById('accountMeta');
@@ -1451,7 +1505,7 @@
     const accountButton = document.getElementById('accountBtn');
     if (currentUser) {
       label.textContent = currentProfile?.display_name || currentUser.email?.split('@')[0] || 'Account';
-      if (meta) meta.textContent = currentProfile?.role === 'admin' ? 'ผู้ดูแลระบบ' : 'ผู้ใช้งาน';
+      if (meta) meta.textContent = accountRoleLabel(currentProfile?.role);
       initial.textContent = (currentUser.email?.[0] || 'U').toUpperCase();
       accountButton?.setAttribute('aria-label', `เปิดบัญชีผู้ใช้ ${label.textContent}`);
     } else {
@@ -1475,22 +1529,25 @@
     const avatar = document.createElement('div'); avatar.className = 'account-avatar'; avatar.textContent = (currentUser.email?.[0] || 'U').toUpperCase();
     const name = document.createElement('h3'); name.textContent = currentUser.email;
     const info = document.createElement('p');
-    const roleLabel = currentProfile?.role === 'admin' ? 'ผู้ดูแลระบบ' : 'ผู้ใช้งาน';
-    info.innerHTML = `<span class="connection-pill">เชื่อมต่อ Supabase แล้ว</span><br><span class="account-role">${roleLabel}${currentProfile?.organization ? ` · ${escapeHtml(currentProfile.organization)}` : ''}</span>`;
+    const currentRoleLabel = accountRoleLabel(currentProfile?.role);
+    info.innerHTML = `<span class="connection-pill">เชื่อมต่อ Supabase แล้ว</span><br><span class="account-role">${currentRoleLabel}${currentProfile?.organization ? ` · ${escapeHtml(currentProfile.organization)}` : ''}</span>`;
     const actions = document.createElement('div'); actions.className = 'account-actions';
     if (canAccessModule('mod1', 'update')) {
       const manageData = document.createElement('button');
       manageData.className = 'modal-primary';
       manageData.type = 'button';
       manageData.textContent = 'จัดการข้อมูล PEA / UFM';
-      manageData.addEventListener('click', () => window.permissionOutOpenAdminData?.());
+      manageData.addEventListener('click', () => {
+        window.permissionOutOpenAdminData?.();
+        document.querySelector('.app-modal-data')?.setAttribute('data-return-focus', 'accountBtn');
+      });
       actions.appendChild(manageData);
     }
-    if (currentProfile?.role === 'admin') {
+    if (isManagementRole(currentProfile?.role)) {
       const manageUsers = document.createElement('button');
       manageUsers.className = 'modal-primary';
       manageUsers.type = 'button';
-      manageUsers.textContent = 'จัดการผู้ใช้และสิทธิ์';
+      manageUsers.textContent = 'ศูนย์จัดการระบบ';
       manageUsers.addEventListener('click', () => window.permissionOutOpenAdminUsers?.());
       actions.appendChild(manageUsers);
     }
