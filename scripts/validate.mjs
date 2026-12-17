@@ -6,6 +6,8 @@ const required = ['Permission_Out.html', 'production.css', 'production.js', 'pea
 await Promise.all(required.map(file => access(resolve(root, file))));
 const html = await readFile(resolve(root, 'Permission_Out.html'), 'utf8');
 const production = await readFile(resolve(root, 'production.js'), 'utf8');
+const productionCss = await readFile(resolve(root, 'production.css'), 'utf8');
+const adminDataCss = await readFile(resolve(root, 'admin-data.css'), 'utf8');
 const peaHierarchy = await readFile(resolve(root, 'pea-hierarchy.js'), 'utf8');
 const adminUsers = await readFile(resolve(root, 'admin-users.js'), 'utf8');
 const adminData = await readFile(resolve(root, 'admin-data.js'), 'utf8');
@@ -410,6 +412,13 @@ for (const marker of ['SOURCE_META', 'admin-data-source', 'input.click()', 'vali
   if (!adminData.includes(marker)) throw new Error(`Production admin data UX marker is missing: ${marker}`);
 }
 if (adminData.includes('confirm(')) throw new Error('Admin data must not use browser confirm');
+for (const marker of ['publishInFlight', 'finally', "safeError('publish')", 'Promise.allSettled', 'state.loadErrors', 'ลองใหม่']) {
+  if (!adminData.includes(marker)) throw new Error(`Admin data defect fix marker is missing: ${marker}`);
+}
+if (adminData.includes('error.message') || adminData.includes('payload.error?.message')) throw new Error('Raw admin-data errors must not reach the DOM');
+if (!production.includes('visibleModalFocusable') || !production.includes('setModalBackgroundInert') || !production.includes("e.key !== 'Tab'") || !production.includes('node.inert = true')) throw new Error('Modal focus trap and inert handling are missing');
+if (production.includes('setTimeout(() => body.querySelector') || production.includes('focus(), 20')) throw new Error('Modal focus must be immediate');
+if (!productionCss.includes('@media(max-width:720px){.app-modal') || !productionCss.includes('min-width:44px') || !adminDataCss.includes('@media(max-width:720px){.app-modal-data{width:100%')) throw new Error('Mobile modal sizing or close target marker is missing');
 if (!html.includes('admin-data.css?v=20261217-admin-data-v2') || !html.includes('admin-data.js?v=20261217-admin-data-v2')) throw new Error('Admin data asset query strings are stale');
 for (const marker of ['workflow-nav', 'dataset-drawer', 'workspace-view-tabs', 'advanced-settings', 'has-analysis']) {
   if (!uxRefresh.includes(marker)) throw new Error(`UX refresh marker is missing: ${marker}`);

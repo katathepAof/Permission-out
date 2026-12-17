@@ -93,6 +93,33 @@
   modalRoot.innerHTML = '<div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="appModalTitle"><div class="modal-head"><div><h2 id="appModalTitle"></h2><p id="appModalSubtitle"></p></div><button class="modal-close" type="button" aria-label="ปิด">×</button></div><div class="modal-body" id="appModalBody"></div></div>';
   document.body.appendChild(modalRoot);
   let modalLocked = false;
+  let modalBackgroundState = [];
+  const modalFocusableSelector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+  function visibleModalFocusable() {
+    return [...modalRoot.querySelectorAll(modalFocusableSelector)].filter(node => {
+      const style = getComputedStyle(node);
+      return style.display !== 'none' && style.visibility !== 'hidden' && node.getClientRects().length > 0;
+    });
+  }
+  function setModalBackgroundInert(active) {
+    if (active) {
+      if (modalBackgroundState.length) return;
+      modalBackgroundState = [...document.body.children]
+        .filter(node => node !== modalRoot && node !== toastStack)
+        .map(node => ({ node, inert: node.inert, ariaHidden: node.getAttribute('aria-hidden') }));
+      for (const { node } of modalBackgroundState) {
+        if ('inert' in node) node.inert = true;
+        else node.setAttribute('aria-hidden', 'true');
+      }
+    } else {
+      for (const { node, inert, ariaHidden } of modalBackgroundState) {
+        if ('inert' in node) node.inert = inert;
+        if (ariaHidden === null) node.removeAttribute('aria-hidden');
+        else node.setAttribute('aria-hidden', ariaHidden);
+      }
+      modalBackgroundState = [];
+    }
+  }
   const toastStack = document.createElement('div');
   toastStack.className = 'toast-stack';
   document.body.appendChild(toastStack);
@@ -1126,7 +1153,8 @@
     modalRoot.querySelector('.app-modal').classList.toggle('app-modal-wide', wide);
     modalRoot.classList.toggle('is-locked', modalLocked);
     modalRoot.classList.add('is-open');
-    setTimeout(() => body.querySelector('input,button')?.focus(), 20);
+    setModalBackgroundInert(true);
+    visibleModalFocusable()[0]?.focus();
   }
 
   function closeModal(force = false) {
@@ -1134,11 +1162,25 @@
     const returnFocusId = modalRoot.querySelector('[data-return-focus]')?.getAttribute('data-return-focus');
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
-    if (returnFocusId) setTimeout(() => document.getElementById(returnFocusId)?.focus(), 0);
+    setModalBackgroundInert(false);
+    if (returnFocusId) document.getElementById(returnFocusId)?.focus();
   }
   modalRoot.querySelector('.modal-close').addEventListener('click', () => closeModal());
   modalRoot.addEventListener('mousedown', e => { if (e.target === modalRoot) closeModal(); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+  document.addEventListener('keydown', e => {
+    if (!modalRoot.classList.contains('is-open')) return;
+    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key !== 'Tab') return;
+    const focusable = visibleModalFocusable();
+    if (!focusable.length) { e.preventDefault(); return; }
+    const first = focusable[0];
+    const last = focusable[focusable.length - 1];
+    if (e.shiftKey && (document.activeElement === first || !modalRoot.contains(document.activeElement))) {
+      e.preventDefault(); last.focus();
+    } else if (!e.shiftKey && (document.activeElement === last || !modalRoot.contains(document.activeElement))) {
+      e.preventDefault(); first.focus();
+    }
+  });
 
   function markDirty() {
     dirty = true;

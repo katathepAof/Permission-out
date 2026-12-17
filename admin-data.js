@@ -3,7 +3,16 @@
 
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
   const FEATURE_BATCH_SIZE = 75;
-  const state = { datasets: [], busy: false, query: '', filter: 'all' };
+  const state = { datasets: [], busy: false, query: '', filter: 'all', loadErrors: {} };
+  const publishInFlight = new Set();
+  const SAFE_ERRORS = Object.freeze({
+    load: 'ดึงข้อมูลไม่สำเร็จ กรุณาลองใหม่อีกครั้ง',
+    upload: 'อัปโหลดไม่สำเร็จ กรุณาตรวจสอบไฟล์แล้วลองใหม่อีกครั้ง',
+    import: 'นำเข้าไม่สำเร็จ กรุณาตรวจสอบไฟล์แล้วลองใหม่อีกครั้ง',
+    publish: 'เผยแพร่หรือย้อนกลับไม่สำเร็จ กรุณาลองใหม่อีกครั้ง'
+  });
+  function safeError(kind) { return SAFE_ERRORS[kind] || SAFE_ERRORS.load; }
+  function logTechnicalError(contextName, error) { console.error(`[admin-data] ${contextName}`, error); }
 
   function context() {
     return window.permissionOutAdminContext;
@@ -43,7 +52,10 @@
     if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
     const response = await fetch(path, { ...options, headers });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error?.message || `HTTP ${response.status}`);
+    if (!response.ok) {
+      logTechnicalError(`API ${path}`, payload.error || response.status);
+      throw new Error(safeError(options.errorKind || 'load'));
+    }
     return payload;
   }
 
@@ -186,7 +198,11 @@
     return wrap;
   }
 
-  async function publishVersion(version, dataset) {
+  async function publishVersion(version, dataset, action) {
+    const versionKey = `${dataset.source}:${version.id}`;
+    if (publishInFlight.has(versionKey)) return;
+    publishInFlight.add(versionKey);
+    if (action) action.disabled = true;
     const rollback = version.status === 'archived';
     const current = dataset.versions.find(item => item.id === dataset.activeVersionId);
     const dialog = el('div', 'admin-data-confirm');
@@ -222,13 +238,21 @@
       proceed.addEventListener('click', () => resolve(true), { once: true });
     });
     close();
-    if (!confirmed) return;
-    const publishPath = dataset.source === 'mod2'
-      ? `/api/admin/mod2/versions/${encodeURIComponent(version.id)}/publish`
-      : `/api/admin/data/versions/${encodeURIComponent(version.id)}/publish`;
-    await api(publishPath, { method: 'POST' });
-    context().toast(rollback ? 'ย้อนกลับเวอร์ชันเรียบร้อยแล้ว' : 'เผยแพร่ข้อมูลเรียบร้อยแล้ว', 'success');
-    await loadDatasets();
+    try {
+      if (!confirmed) return;
+      const publishPath = dataset.source === 'mod2'
+        ? `/api/admin/mod2/versions/${encodeURIComponent(version.id)}/publish`
+        : `/api/admin/data/versions/${encodeURIComponent(version.id)}/publish`;
+      await api(publishPath, { method: 'POST', errorKind: 'publish' });
+      context().toast(rollback ? 'ย้อนกลับเวอร์ชันเรียบร้อยแล้ว' : 'เผยแพร่ข้อมูลเรียบร้อยแล้ว', 'success');
+      await loadDatasets();
+    } catch (error) {
+      logTechnicalError('publish/rollback', error);
+      context().toast(safeError('publish'), 'error');
+    } finally {
+      publishInFlight.delete(versionKey);
+      if (action) action.disabled = false;
+    }
   }
 
   function renderVersion(version, dataset) {
@@ -244,12 +268,12 @@
     card.append(head);
     card.append(el('p', 'data-version-meta', `${formatNumber(version.featureCount)} รายการ · ${formatBytes(version.rawSize)}`));
     if (['ready', 'active', 'archived'].includes(version.status)) card.append(diffSummary(version));
-    if (version.errorMessage) card.append(el('p', 'data-version-error', version.errorMessage));
+    if (version.status === 'failed') card.append(el('p', 'data-version-error', safeError('import')));
     if (version.status === 'ready' || version.status === 'archived') {
       const action = el('button', version.status === 'ready' ? 'data-publish' : 'data-rollback');
       action.type = 'button';
       action.textContent = version.status === 'ready' ? `ตรวจสอบก่อนเผยแพร่ v${version.versionNo}` : `ย้อนกลับเป็น v${version.versionNo}`;
-      action.addEventListener('click', () => publishVersion(version, dataset).catch(error => context().toast(error.message, 'error')));
+      action.addEventListener('click', () => publishVersion(version, dataset, action));
       card.appendChild(action);
     }
     return card;
@@ -259,6 +283,15 @@
     const root = document.getElementById('adminDataList');
     if (!root) return;
     root.replaceChildren();
+    for (const [source, message] of Object.entries(state.loadErrors)) {
+      const error = el('div', 'admin-data-empty');
+      error.append(el('strong', '', `${sourceLabel(source)} โหลดไม่สำเร็จ`), el('p', '', message));
+      const retry = el('button', 'modal-primary', 'ลองใหม่');
+      retry.type = 'button';
+      retry.addEventListener('click', () => loadDatasets());
+      error.appendChild(retry);
+      root.appendChild(error);
+    }
     if (!state.datasets.length) {
       const empty = el('div', 'admin-data-empty');
       empty.append(el('strong', '', 'ยังไม่มีประวัติการอัปเดต'), el('p', '', 'อัปโหลดไฟล์เดิมหรือไฟล์ใหม่เพื่อสร้างเวอร์ชันแรก'));
@@ -309,12 +342,22 @@
     const root = document.getElementById('adminDataList');
     if (root) root.innerHTML = '<div class="admin-data-loading">กำลังโหลดประวัติข้อมูล…</div>';
     const [managedResult, mod2Result] = await Promise.allSettled([
-      api('/api/admin/data/datasets'),
-      api('/api/admin/mod2/datasets')
+      api('/api/admin/data/datasets', { errorKind: 'load' }),
+      api('/api/admin/mod2/datasets', { errorKind: 'load' })
     ]);
-    if (managedResult.status === 'rejected') throw managedResult.reason;
-    if (mod2Result.status === 'rejected') context().toast('โหลด Site Facility ไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองอีกครั้ง', 'error');
-    state.datasets = [...(managedResult.value.datasets || []), ...(mod2Result.status === 'fulfilled' ? (mod2Result.value.datasets || []) : [])];
+    state.loadErrors = {};
+    if (managedResult.status === 'rejected') {
+      logTechnicalError('load managed datasets', managedResult.reason);
+      state.loadErrors.pea = safeError('load');
+    }
+    if (mod2Result.status === 'rejected') {
+      logTechnicalError('load mod2 datasets', mod2Result.reason);
+      state.loadErrors.mod2 = safeError('load');
+    }
+    state.datasets = [
+      ...(managedResult.status === 'fulfilled' ? (managedResult.value.datasets || []) : []),
+      ...(mod2Result.status === 'fulfilled' ? (mod2Result.value.datasets || []) : [])
+    ];
     renderDatasets();
   }
 
@@ -458,7 +501,8 @@
       progress.update(`พร้อมตรวจสอบ — เพิ่ม ${formatNumber(version.newCount)} · เปลี่ยน ${formatNumber(version.updatedCount)} · ลบ ${formatNumber(version.removedCount)} · ไม่มีพิกัด ${formatNumber(parsed.withoutCoordinates)}`, 100, 'success');
       return version;
     } catch (error) {
-      progress.update(error.message, 100, 'error');
+      logTechnicalError('Site Facility upload', error);
+      progress.update(safeError('import'), 100, 'error');
       throw error;
     }
   }
@@ -513,8 +557,9 @@
       progress.update(`พร้อมตรวจสอบ — เพิ่ม ${formatNumber(version.newCount)} · เปลี่ยน ${formatNumber(version.updatedCount)} · ลบ ${formatNumber(version.removedCount)}`, 100, 'success');
       return version;
     } catch (error) {
-      await markFailed(versionId, error.message);
-      progress.update(error.message, 100, 'error');
+      logTechnicalError('data upload', error);
+      await markFailed(versionId, safeError('import'));
+      progress.update(safeError('import'), 100, 'error');
       throw error;
     }
   }
@@ -617,7 +662,10 @@
     const upload = el('button', 'data-upload-button', 'นำเข้าเพื่อตรวจสอบ');
     upload.id = 'adminDataUpload';
     upload.type = 'button';
-    upload.addEventListener('click', () => startUpload().catch(error => context().toast(error.message, 'error')));
+    upload.addEventListener('click', () => startUpload().catch(error => {
+      logTechnicalError('upload', error);
+      context().toast(safeError('upload'), 'error');
+    }));
     picker.append(fileField, upload);
 
     const progress = el('div', 'admin-data-progress');
@@ -631,7 +679,10 @@
     heading.append(search, filter);
     const refresh = el('button', '', 'รีเฟรช');
     refresh.type = 'button';
-    refresh.addEventListener('click', () => loadDatasets().catch(error => context().toast(error.message, 'error')));
+    refresh.addEventListener('click', () => loadDatasets().catch(error => {
+      logTechnicalError('refresh datasets', error);
+      context().toast(safeError('load'), 'error');
+    }));
     heading.appendChild(refresh);
     const list = el('div', 'admin-data-list');
     list.id = 'adminDataList';
@@ -649,8 +700,9 @@
     const modal = document.querySelector('.app-modal');
     modal?.classList.add('app-modal-data');
     await loadDatasets().catch(error => {
+      logTechnicalError('open admin data', error);
       const root = document.getElementById('adminDataList');
-      if (root) root.innerHTML = `<div class="admin-data-empty"><strong>เปิดระบบจัดการข้อมูลไม่ได้</strong><p>${auth.escapeHtml(error.message)}</p></div>`;
+      if (root) root.replaceChildren(el('div', 'admin-data-empty', safeError('load')));
     });
   }
 
