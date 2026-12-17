@@ -90,7 +90,7 @@ for (const marker of ['id="trimPreviewBtn"', 'id="trimApplyBtn"', 'id="trimUndoB
 for (const marker of ['/api/data/reference', 'managedReferenceFeatures(', "supabase.rpc('managed_reference_features'"]) {
   if (!`${production}\n${workerSource}`.includes(marker)) throw new Error(`OSM reference runtime marker is missing: ${marker}`);
 }
-for (const marker of ["value=\"road\"", "value=\"building\"", 'buildingFeaturesFromKml(', "source === 'building'"]) {
+for (const marker of ["road: {", "building: {", 'buildingFeaturesFromKml(', "source === 'building'"]) {
   if (!adminData.includes(marker)) throw new Error(`Managed Road/Building upload marker is missing: ${marker}`);
 }
 for (const marker of ["source in ('pea', 'ufm', 'road', 'building')", 'create or replace function public.managed_reference_features']) {
@@ -403,9 +403,14 @@ for (const marker of ["role in ('admin', 'super_user', 'user')", 'create table i
 for (const marker of ['permissionOutOpenAdminData', '/api/admin/data/uploads', 'uploadToSignedUrl', 'logical_id']) {
   if (!adminData.includes(marker)) throw new Error(`Admin data marker is missing: ${marker}`);
 }
-if (!workerSource.includes('function sourceForDatasetFile(') || !adminData.includes("source.value = 'ufm'")) {
-  throw new Error('MaxiFiber uploads must be assigned to the UFM dataset side automatically');
+if (!workerSource.includes('function sourceForDatasetFile(') || !adminData.includes('sourceForDatasetFile(source, file.name)') || !adminData.includes('ชื่อไฟล์นี้จัดเป็น')) {
+  throw new Error('MaxiFiber uploads must be validated against the UFM dataset side before upload');
 }
+for (const marker of ['SOURCE_META', 'admin-data-source', 'input.click()', 'validateFile(', 'MAX_FILE_BYTES', 'ไฟล์นี้ซ้ำในรายการ', 'admin-data-confirm', 'featureCount', 'data-update', 'รอตรวจสอบ']) {
+  if (!adminData.includes(marker)) throw new Error(`Production admin data UX marker is missing: ${marker}`);
+}
+if (adminData.includes('confirm(')) throw new Error('Admin data must not use browser confirm');
+if (!html.includes('admin-data.css?v=20261217-admin-data-v2') || !html.includes('admin-data.js?v=20261217-admin-data-v2')) throw new Error('Admin data asset query strings are stale');
 for (const marker of ['workflow-nav', 'dataset-drawer', 'workspace-view-tabs', 'advanced-settings', 'has-analysis']) {
   if (!uxRefresh.includes(marker)) throw new Error(`UX refresh marker is missing: ${marker}`);
 }

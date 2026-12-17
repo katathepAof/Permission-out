@@ -1131,8 +1131,10 @@
 
   function closeModal(force = false) {
     if (modalLocked && !force) return;
+    const returnFocusId = modalRoot.querySelector('[data-return-focus]')?.getAttribute('data-return-focus');
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
+    if (returnFocusId) setTimeout(() => document.getElementById(returnFocusId)?.focus(), 0);
   }
   modalRoot.querySelector('.modal-close').addEventListener('click', () => closeModal());
   modalRoot.addEventListener('mousedown', e => { if (e.target === modalRoot) closeModal(); });
@@ -1493,7 +1495,10 @@
       manageData.className = 'modal-primary';
       manageData.type = 'button';
       manageData.textContent = 'จัดการข้อมูล PEA / UFM';
-      manageData.addEventListener('click', () => window.permissionOutOpenAdminData?.());
+      manageData.addEventListener('click', () => {
+        window.permissionOutOpenAdminData?.();
+        document.querySelector('.app-modal-data')?.setAttribute('data-return-focus', 'accountBtn');
+      });
       actions.appendChild(manageData);
     }
     if (isManagementRole(currentProfile?.role)) {

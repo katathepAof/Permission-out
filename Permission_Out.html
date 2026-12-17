@@ -14,7 +14,7 @@
 <link rel="stylesheet" href="vendor/leaflet.css">
 <link rel="stylesheet" href="production.css?v=20260723-modules">
 <link rel="stylesheet" href="admin-users.css?v=20261217-super-user-merge">
-<link rel="stylesheet" href="admin-data.css?v=20260723-data-versioning">
+<link rel="stylesheet" href="admin-data.css?v=20261217-admin-data-v2">
 <style>
 /* ============================================================
    PREMIUM EXECUTIVE DESIGN SYSTEM
@@ -3861,7 +3861,7 @@ function applyProvinceFilter(fitMapToSelection = false) {
   const officeSelect = document.getElementById('peaOfficeFilter');
   const officeText = officeSelect?.value ? officeSelect.options[officeSelect.selectedIndex]?.text : '';
 
-  const selectedText = province || `ทุกจังหวัดใน ${regionSelectionLabel(regions)}`;
+  const selectedText = regions.length ? (province || `ทุกจังหวัดใน ${regionSelectionLabel(regions)}`) : 'ทุกพื้นที่';
   const filters = currentAggregateFilters();
   const matching = state.segmentsB.filter(seg => aggregateSegmentIsVisible(seg, filters));
   updateResultMap(matching, fitMapToSelection);
@@ -6436,7 +6436,7 @@ document.addEventListener('DOMContentLoaded', () => { initMap(); populateProvinc
 <script src="vendor/supabase.js"></script>
 <script src="production.js?v=20261106-maxi-map-status"></script>
 <script src="admin-users.js?v=20261217-super-user-merge"></script>
-<script src="admin-data.js?v=20260723-data-versioning"></script>
+<script src="admin-data.js?v=20261217-admin-data-v2"></script>
 <script src="ux-refresh.js?v=20261106-electricity-area-menu"></script>
 </body>
 </html>

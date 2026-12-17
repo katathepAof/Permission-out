@@ -3,7 +3,7 @@
 
   const MAX_FILE_BYTES = 100 * 1024 * 1024;
   const FEATURE_BATCH_SIZE = 75;
-  const state = { datasets: [], busy: false };
+  const state = { datasets: [], busy: false, query: '', filter: 'all' };
 
   function context() {
     return window.permissionOutAdminContext;
@@ -59,6 +59,35 @@
       .trim()
       .replace(/\s+/g, ' ')
       .toLocaleLowerCase('th');
+  }
+
+  const SOURCE_META = {
+    pea: { label: 'PEA', hint: 'แนวสายไฟ', accept: '.kml,.kmz' },
+    ufm: { label: 'UFM', hint: 'แนวสายสื่อสาร · Maxi / MaxiFiber', accept: '.kml,.kmz' },
+    road: { label: 'Road', hint: 'เส้นกึ่งกลางถนน', accept: '.kml,.kmz' },
+    building: { label: 'Building', hint: 'ขอบเขตอาคาร · Polygon', accept: '.kml,.kmz' },
+    mod2: { label: 'Site Facility', hint: 'ชีต Total Site · 1 ไฟล์', accept: '.xlsx' }
+  };
+
+  function sourceForDatasetFile(source, fileName) {
+    if (source === 'pea' && /(?:^|[_\s-])maxi(?:fiber)?(?:[_\s.-]|$)/i.test(fileName)) return 'ufm';
+    return source;
+  }
+
+  function sourceLabel(source) { return SOURCE_META[source]?.label || source; }
+  function fileExtension(file) { return String(file?.name || '').toLowerCase().split('.').pop(); }
+  function validateFile(file, source, queuedNames = []) {
+    if (!file || !file.size || file.size > MAX_FILE_BYTES) return 'ไฟล์ว่างหรือใหญ่เกิน 100 MB เลือกไฟล์ที่มีข้อมูลและไม่เกิน 100 MB';
+    const extension = fileExtension(file);
+    const expected = source === 'mod2' ? 'xlsx' : ['kml', 'kmz'];
+    if (![].concat(expected).includes(extension)) return source === 'mod2' ? 'Site Facility รับ .xlsx ครั้งละ 1 ไฟล์' : `เลือกไฟล์ .kml หรือ .kmz สำหรับ ${sourceLabel(source)}`;
+    const identity = cleanIdentity(file.name);
+    if (queuedNames.includes(identity)) return 'ไฟล์นี้ซ้ำในรายการ → เอาออก';
+    return '';
+  }
+
+  function datasetNameForFile(file) {
+    return String(file?.name || '').normalize('NFKC').trim().replace(/\s+/g, ' ');
   }
 
   function lineProperties(line) {
@@ -159,10 +188,41 @@
 
   async function publishVersion(version, dataset) {
     const rollback = version.status === 'archived';
-    const message = rollback
-      ? `ต้องการย้อนกลับ ${dataset.displayName} ไปเวอร์ชัน ${version.versionNo} หรือไม่?`
-      : `ต้องการเผยแพร่ ${dataset.displayName} เวอร์ชัน ${version.versionNo} หรือไม่?\n\nเพิ่ม ${formatNumber(version.newCount)} · เปลี่ยน ${formatNumber(version.updatedCount)} · ลบ ${formatNumber(version.removedCount)}`;
-    if (!confirm(message)) return;
+    const current = dataset.versions.find(item => item.id === dataset.activeVersionId);
+    const dialog = el('div', 'admin-data-confirm');
+    dialog.setAttribute('role', 'dialog');
+    dialog.setAttribute('aria-labelledby', 'admin-data-confirm-title');
+    dialog.append(el('h2', '', rollback ? `ยืนยันการย้อนกลับเป็น v${version.versionNo}` : `ยืนยันเผยแพร่ v${version.versionNo}`));
+    dialog.querySelector('h2').id = 'admin-data-confirm-title';
+    const compare = el('div', 'admin-data-compare');
+    const before = current ? current.featureCount : null;
+    const after = version.featureCount;
+    compare.append(
+      el('div', 'admin-data-compare-side', `ก่อน · ${before == null ? 'ยังไม่เคยเผยแพร่' : `${formatNumber(before)} รายการ`}`),
+      el('div', 'admin-data-compare-arrow', '→'),
+      el('div', 'admin-data-compare-side', `หลัง · ${formatNumber(after)} รายการ`)
+    );
+    dialog.append(compare);
+    dialog.append(diffSummary(version));
+    const impact = el('p', version.removedCount > 0 ? 'admin-data-warning' : 'admin-data-confirm-note');
+    impact.textContent = version.removedCount > 0
+      ? `ผลตรวจตอนนำเข้า: นำออก ${formatNumber(version.removedCount)} รายการ`
+      : 'ผลตรวจไม่พบรายการที่เปลี่ยนแปลง';
+    dialog.append(impact);
+    const actions = el('div', 'admin-data-confirm-actions');
+    const cancel = el('button', 'quiet', rollback ? 'ยกเลิก → ประวัติ' : 'ไว้ตรวจภายหลัง');
+    const proceed = el('button', 'data-publish-confirm', rollback ? `ยืนยันย้อนกลับเป็น v${version.versionNo}` : `ยืนยันเผยแพร่ v${version.versionNo}`);
+    actions.append(cancel, proceed); dialog.append(actions);
+    const root = document.getElementById('adminDataList');
+    root?.prepend(dialog);
+    cancel.focus();
+    const close = () => dialog.remove();
+    const confirmed = await new Promise(resolve => {
+      cancel.addEventListener('click', () => resolve(false), { once: true });
+      proceed.addEventListener('click', () => resolve(true), { once: true });
+    });
+    close();
+    if (!confirmed) return;
     const publishPath = dataset.source === 'mod2'
       ? `/api/admin/mod2/versions/${encodeURIComponent(version.id)}/publish`
       : `/api/admin/data/versions/${encodeURIComponent(version.id)}/publish`;
@@ -188,7 +248,7 @@
     if (version.status === 'ready' || version.status === 'archived') {
       const action = el('button', version.status === 'ready' ? 'data-publish' : 'data-rollback');
       action.type = 'button';
-      action.textContent = version.status === 'ready' ? 'เผยแพร่เวอร์ชันนี้' : 'ย้อนกลับเวอร์ชันนี้';
+      action.textContent = version.status === 'ready' ? `ตรวจสอบก่อนเผยแพร่ v${version.versionNo}` : `ย้อนกลับเป็น v${version.versionNo}`;
       action.addEventListener('click', () => publishVersion(version, dataset).catch(error => context().toast(error.message, 'error')));
       card.appendChild(action);
     }
@@ -205,7 +265,12 @@
       root.appendChild(empty);
       return;
     }
-    for (const dataset of state.datasets) {
+    const visible = state.datasets.filter(dataset => {
+      const text = `${dataset.displayName || ''} ${sourceLabel(dataset.source)}`.toLocaleLowerCase('th');
+      return text.includes(state.query.toLocaleLowerCase('th'))
+        && (state.filter === 'all' || (state.filter === 'ready' && dataset.versions.some(version => version.status === 'ready')));
+    });
+    for (const dataset of visible) {
       const card = el('section', 'admin-dataset-card');
       const head = el('header', 'admin-dataset-head');
       const copy = el('div');
@@ -213,11 +278,28 @@
         el('span', `data-source is-${dataset.source}`, dataset.source.toUpperCase()),
         el('h3', '', dataset.displayName)
       );
-      const active = dataset.versions.find(version => version.id === dataset.activeVersionId);
-      head.append(copy, el('span', 'active-version', active ? `ใช้งาน v${active.versionNo}` : 'ยังไม่เผยแพร่'));
+      const activeVersion = dataset.versions.find(version => version.id === dataset.activeVersionId);
+      head.append(copy, el('span', 'active-version', activeVersion ? `ใช้งาน v${activeVersion.versionNo}` : 'ยังไม่เผยแพร่'));
+      const update = el('button', 'data-update', 'อัปเดต');
+      update.type = 'button';
+      update.setAttribute('aria-label', `อัปเดต ${dataset.displayName}`);
+      update.addEventListener('click', () => {
+        const input = document.getElementById('adminDataFiles');
+        const source = document.getElementById('adminDataSource');
+        if (!input || !source) return;
+        source.value = dataset.source;
+        input.accept = SOURCE_META[dataset.source]?.accept || '.kml,.kmz';
+        input.multiple = false;
+        input.dataset.updateDatasetId = dataset.id;
+        input.click();
+      });
+      head.append(update);
       card.append(head);
       const versions = el('div', 'data-version-list');
-      for (const version of dataset.versions) versions.appendChild(renderVersion(version, dataset));
+      const active = dataset.versions.filter(version => version.id === dataset.activeVersionId);
+      const ready = dataset.versions.filter(version => version.status === 'ready').sort((a, b) => (b.versionNo || 0) - (a.versionNo || 0));
+      const history = dataset.versions.filter(version => !active.includes(version) && !ready.includes(version));
+      for (const version of [...active, ...ready, ...history]) versions.appendChild(renderVersion(version, dataset));
       card.appendChild(versions);
       root.appendChild(card);
     }
@@ -226,11 +308,13 @@
   async function loadDatasets() {
     const root = document.getElementById('adminDataList');
     if (root) root.innerHTML = '<div class="admin-data-loading">กำลังโหลดประวัติข้อมูล…</div>';
-    const [managed, mod2] = await Promise.all([
+    const [managedResult, mod2Result] = await Promise.allSettled([
       api('/api/admin/data/datasets'),
-      api('/api/admin/mod2/datasets').catch(() => ({ datasets: [] }))
+      api('/api/admin/mod2/datasets')
     ]);
-    state.datasets = [...(managed.datasets || []), ...(mod2.datasets || [])];
+    if (managedResult.status === 'rejected') throw managedResult.reason;
+    if (mod2Result.status === 'rejected') context().toast('โหลด Site Facility ไม่สำเร็จ ตรวจการเชื่อมต่อแล้วลองอีกครั้ง', 'error');
+    state.datasets = [...(managedResult.value.datasets || []), ...(mod2Result.status === 'fulfilled' ? (mod2Result.value.datasets || []) : [])];
     renderDatasets();
   }
 
@@ -448,6 +532,29 @@
       context().toast('Site Facility อัปโหลดได้ครั้งละ 1 ไฟล์ เพื่อสร้าง 1 เวอร์ชัน', 'error');
       return;
     }
+    const queuedNames = [];
+    for (const file of files) {
+      const error = validateFile(file, source, queuedNames);
+      if (error) { context().toast(error, 'error'); return; }
+      queuedNames.push(cleanIdentity(file.name));
+      const effectiveSource = sourceForDatasetFile(source, file.name);
+      if (effectiveSource !== source) {
+        context().toast(`ชื่อไฟล์นี้จัดเป็น ${sourceLabel(effectiveSource)} ไม่ใช่ ${sourceLabel(source)} → ใช้ ${sourceLabel(effectiveSource)} หรือเปลี่ยนไฟล์`, 'error');
+        return;
+      }
+      const collision = state.datasets.find(dataset => cleanIdentity(dataset.displayName) === cleanIdentity(datasetNameForFile(file)) && dataset.source === source);
+      if (collision && !input.dataset.updateDatasetId) {
+        context().toast(`มีชุด ${collision.displayName} แล้ว → กดอัปเดตที่ชุดนี้ หรือเปลี่ยนไฟล์`, 'error');
+        return;
+      }
+      if (input.dataset.updateDatasetId) {
+        const target = state.datasets.find(dataset => dataset.id === input.dataset.updateDatasetId);
+        if (!target || target.source !== source || cleanIdentity(target.displayName) !== cleanIdentity(datasetNameForFile(file))) {
+          context().toast(`ต้องใช้ชื่อ ${target?.displayName || 'ชุดเดิม'} เพื่ออัปเดตชุดนี้ → เปลี่ยนไฟล์ หรือเพิ่มเป็นชุดใหม่`, 'error');
+          return;
+        }
+      }
+    }
     const button = document.getElementById('adminDataUpload');
     const progressRoot = document.getElementById('adminDataProgress');
     state.busy = true;
@@ -467,6 +574,7 @@
     state.busy = false;
     button.disabled = false;
     input.value = '';
+    delete input.dataset.updateDatasetId;
     if (successCount) {
       context().toast(`นำเข้า Staging สำเร็จ ${successCount.toLocaleString('th-TH')} ไฟล์`, 'success');
       await loadDatasets();
@@ -481,44 +589,53 @@
       el('p', '', 'ไฟล์ที่อัปโหลดจะเข้า Staging ก่อน ข้อมูลที่ใช้งานอยู่จะไม่เปลี่ยนจนกว่าจะกดเผยแพร่')
     );
 
-    const form = el('section', 'admin-data-upload');
-    const sourceField = el('label');
-    sourceField.append(el('span', '', 'ชุดข้อมูล'));
-    const source = document.createElement('select');
-    source.id = 'adminDataSource';
-    source.innerHTML = '<option value="mod2">Site Facility — Excel / Total Site</option><option value="pea">PEA</option><option value="ufm">UFM</option><option value="road">Road centerline</option><option value="building">Building polygon</option>';
-    sourceField.appendChild(source);
-    const fileField = el('label', 'admin-data-file');
-    fileField.append(el('span', '', 'ไฟล์ .xlsx สำหรับ Site Facility หรือ KML/KMZ สำหรับข้อมูลแผนที่'));
+    const picker = el('section', 'admin-data-picker');
+    picker.append(el('h2', '', 'เพิ่มชุดใหม่'), el('p', 'admin-data-help', 'เลือกประเภทเพื่อเปิด file picker โดยตรง · ไฟล์ละไม่เกิน 100 MB'));
+    const form = el('div', 'admin-data-sources');
     const input = document.createElement('input');
     input.id = 'adminDataFiles';
     input.type = 'file';
-    input.accept = '.xlsx,.kml,.kmz,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.google-earth.kml+xml,application/vnd.google-earth.kmz';
     input.multiple = true;
+    input.hidden = true;
+    root.appendChild(input);
+    const source = document.createElement('input'); source.type = 'hidden'; source.id = 'adminDataSource';
+    root.appendChild(source);
+    for (const [key, meta] of Object.entries(SOURCE_META)) {
+      const button = el('button', 'admin-data-source', `${meta.label} · ${meta.accept.toUpperCase().replaceAll(',', ' / ')}`);
+      button.type = 'button'; button.dataset.source = key;
+      button.append(el('small', '', meta.hint));
+      button.addEventListener('click', () => { source.value = key; input.accept = meta.accept; input.multiple = key !== 'mod2'; input.click(); });
+      form.appendChild(button);
+    }
+    picker.append(form);
+    const fileField = el('div', 'admin-data-file-review');
+    fileField.setAttribute('aria-live', 'polite');
     input.addEventListener('change', () => {
-      const files = Array.from(input.files || []);
-      if (files.length && files.every(file => /(?:^|[_\s-])maxi(?:fiber)?(?:[_\s.-]|$)/i.test(file.name))) {
-        source.value = 'ufm';
-      }
+      fileField.replaceChildren();
+      for (const file of Array.from(input.files || [])) fileField.append(el('span', '', `${file.name} · ${formatBytes(file.size)}`));
     });
-    fileField.appendChild(input);
-    const upload = el('button', 'data-upload-button', 'นำเข้า Staging');
+    const upload = el('button', 'data-upload-button', 'นำเข้าเพื่อตรวจสอบ');
     upload.id = 'adminDataUpload';
     upload.type = 'button';
     upload.addEventListener('click', () => startUpload().catch(error => context().toast(error.message, 'error')));
-    form.append(sourceField, fileField, upload);
+    picker.append(fileField, upload);
 
     const progress = el('div', 'admin-data-progress');
     progress.id = 'adminDataProgress';
     const heading = el('div', 'admin-data-section-title');
     heading.append(el('div', '', 'ประวัติและเวอร์ชันข้อมูล'));
+    const search = document.createElement('input'); search.type = 'search'; search.placeholder = 'ค้นหาชุดข้อมูลหรือประเภท'; search.setAttribute('aria-label', 'ค้นหาชุดข้อมูลหรือประเภท');
+    const filter = document.createElement('select'); filter.setAttribute('aria-label', 'กรองสถานะ'); filter.innerHTML = '<option value="all">ทุกสถานะ</option><option value="ready">รอตรวจสอบ</option>';
+    search.addEventListener('input', () => { state.query = search.value.trim(); renderDatasets(); });
+    filter.addEventListener('change', () => { state.filter = filter.value; renderDatasets(); });
+    heading.append(search, filter);
     const refresh = el('button', '', 'รีเฟรช');
     refresh.type = 'button';
     refresh.addEventListener('click', () => loadDatasets().catch(error => context().toast(error.message, 'error')));
     heading.appendChild(refresh);
     const list = el('div', 'admin-data-list');
     list.id = 'adminDataList';
-    root.append(notice, form, progress, heading, list);
+    root.append(notice, picker, progress, heading, list);
     return root;
   }
 
