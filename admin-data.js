@@ -702,7 +702,15 @@
     await loadDatasets().catch(error => {
       logTechnicalError('open admin data', error);
       const root = document.getElementById('adminDataList');
-      if (root) root.replaceChildren(el('div', 'admin-data-empty', safeError('load')));
+      if (root) {
+        const error = el('div', 'admin-data-empty');
+        error.append(el('strong', '', 'เปิดระบบจัดการข้อมูลไม่ได้'), el('p', '', safeError('load')));
+        const retry = el('button', 'modal-primary', 'ลองใหม่');
+        retry.type = 'button';
+        retry.addEventListener('click', () => loadDatasets());
+        error.appendChild(retry);
+        root.replaceChildren(error);
+      }
     });
   }
 

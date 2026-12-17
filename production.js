@@ -103,16 +103,24 @@
   }
   function setModalBackgroundInert(active) {
     if (active) {
-      if (modalBackgroundState.length) return;
-      modalBackgroundState = [...document.body.children]
-        .filter(node => node !== modalRoot && node !== toastStack)
-        .map(node => ({ node, inert: node.inert, ariaHidden: node.getAttribute('aria-hidden') }));
-      for (const { node } of modalBackgroundState) {
+      const backgroundNodes = [...document.body.children].filter(node => node !== modalRoot && node !== toastStack);
+      for (const node of backgroundNodes) {
+        if (!modalBackgroundState.some(entry => entry.node === node)) {
+          modalBackgroundState.push({
+            node,
+            inert: node.inert,
+            inertAttribute: node.hasAttribute('inert'),
+            ariaHidden: node.getAttribute('aria-hidden')
+          });
+        }
+        node.setAttribute('inert', '');
         if ('inert' in node) node.inert = true;
-        else node.setAttribute('aria-hidden', 'true');
+        node.setAttribute('aria-hidden', 'true');
       }
     } else {
-      for (const { node, inert, ariaHidden } of modalBackgroundState) {
+      for (const { node, inert, inertAttribute, ariaHidden } of modalBackgroundState) {
+        if (inertAttribute) node.setAttribute('inert', '');
+        else node.removeAttribute('inert');
         if ('inert' in node) node.inert = inert;
         if (ariaHidden === null) node.removeAttribute('aria-hidden');
         else node.setAttribute('aria-hidden', ariaHidden);
@@ -1154,7 +1162,11 @@
     modalRoot.classList.toggle('is-locked', modalLocked);
     modalRoot.classList.add('is-open');
     setModalBackgroundInert(true);
-    visibleModalFocusable()[0]?.focus();
+    const immediateFocusTarget = [...modalRoot.querySelectorAll(modalFocusableSelector)].find(node => {
+      const style = getComputedStyle(node);
+      return !node.hidden && !node.disabled && style.display !== 'none' && style.visibility !== 'hidden';
+    });
+    immediateFocusTarget?.focus();
   }
 
   function closeModal(force = false) {
