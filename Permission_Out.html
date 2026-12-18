@@ -4093,6 +4093,17 @@ function hideAnalysisLoading() {
   document.body.classList.remove('is-analysis-loading');
 }
 
+window.addEventListener('permissionout:trusted-invalidated', () => {
+  analysisRunRevision += 1;
+  state = { totalA: 0, totalB: 0, nonOverlapB: 0, newLen: 0, removeLen: 0, segmentsB: [], mapSourceLines: [], removedA: 0, removedB: 0 };
+  invalidateFilteredSummary('auth');
+  exportSelectionRevision += 1;
+  exportOverlapGroupCache.clear();
+  document.getElementById('results')?.style.setProperty('display', 'none');
+  document.getElementById('reportCard')?.style.setProperty('display', 'none');
+  hideAnalysisLoading();
+});
+
 async function runAnalysis(options = {}) {
   if (Object.prototype.hasOwnProperty.call(options, 'quickRegionProvinces')) {
     window.permissionOutQuickRegionProvinces = Array.isArray(options.quickRegionProvinces)
@@ -4120,6 +4131,9 @@ async function runAnalysis(options = {}) {
     return;
   }
   const runRevision = ++analysisRunRevision;
+  const ownership = window.permissionOutTrusted?.begin({ kind: 'analysis', inputRevision: runRevision });
+  const ownsAnalysis = () => runRevision === analysisRunRevision
+    && (!ownership || window.permissionOutTrusted.matches(ownership));
   const threshold = parseFloat(document.getElementById('threshold').value) || 20;
   const interval = Math.max(1, parseFloat(document.getElementById('interval').value) || 5);
   const reportOverlapModes = getReportOverlapModes();
@@ -4162,6 +4176,7 @@ async function runAnalysis(options = {}) {
           return { lines: [], error: { fileName: file?.name || `ไฟล์ที่ ${index + 1}`, message: error?.message || 'ไม่สามารถอ่านไฟล์ได้' } };
         }
       }));
+      if (!ownsAnalysis()) return;
       transientParsedLines = parsedFiles.flatMap(result => result.lines);
       transientFileErrors = parsedFiles.map(result => result.error).filter(Boolean);
       if (!transientParsedLines.length) {
@@ -4187,6 +4202,7 @@ async function runAnalysis(options = {}) {
         : Promise.resolve([])
     ]);
 
+    if (!ownsAnalysis()) return;
     if (runRevision !== analysisRunRevision) return;
     updateAnalysisLoading('กำลังเตรียมเส้นทาง', 'กำลังกรองและจัดกลุ่มข้อมูลตามเงื่อนไขที่เลือก');
     let linesA = optimizedBaseLines.concat(baseTexts.flatMap((text, index) =>
@@ -4264,6 +4280,7 @@ async function runAnalysis(options = {}) {
       resB = { segments: resB.segments.filter(seg => seg.status === 'same').map(seg => ({ ...seg, overlapType: 'full' })) };
     }
     const elapsedMs = Math.round(performance.now() - t0);
+    if (!ownsAnalysis()) return;
 
     const newLen = resB.segments.filter(s => s.status === 'new').reduce((a, s) => a + s.length, 0);
     const removeLen = resB.segments.filter(s => s.status === 'remove').reduce((a, s) => a + s.length, 0);
@@ -4324,13 +4341,13 @@ async function runAnalysis(options = {}) {
     window.dispatchEvent(new CustomEvent('permissionout:analysis-complete', { detail: { elapsedMs, segmentCount: state.segmentsB.length, transient: isTransientAnalysis } }));
     return { transient: isTransientAnalysis, fileErrors: transientFileErrors, segmentCount: state.segmentsB.length };
   } catch (e) {
-    if (runRevision !== analysisRunRevision) return;
+    if (!ownsAnalysis()) return;
     errBox.textContent = 'เกิดข้อผิดพลาด: ' + e.message;
     errBox.style.display = 'block';
     costStatus.className = 'dedupeNote';
     costStatus.textContent = 'วิเคราะห์ไม่สำเร็จ — ยังไม่มีผลค่าบริการ';
   } finally {
-    if (runRevision === analysisRunRevision) {
+    if (ownsAnalysis()) {
       btn.disabled = false;
       document.getElementById('loading').style.display = 'none';
       hideAnalysisLoading();
