@@ -2030,6 +2030,18 @@ let analysisRunRevision = 0;
 let exportSelectionRevision = 0;
 const LARGE_RESULT_THRESHOLD = 1500;
 const REPORT_ROW_LIMIT = 300;
+let filteredSummarySourceRevision = 0;
+let filteredSummaryInputRevision = 0;
+let filteredSummaryFilterRevision = 0;
+const filteredSummaryMemo = new Map();
+function invalidateFilteredSummary(scope = 'filter') {
+  if (scope === 'source') filteredSummarySourceRevision += 1;
+  if (scope === 'input') filteredSummaryInputRevision += 1;
+  if (scope === 'filter') filteredSummaryFilterRevision += 1;
+  filteredSummaryMemo.clear();
+}
+window.addEventListener('permissionout:formula-reloaded', () => invalidateFilteredSummary('input'));
+window.addEventListener('permissionout:cleared', () => invalidateFilteredSummary('source'));
 let aggregateResultMode = false;
 let maxiMapStatuses = null; // null shows all, while an empty set hides all Maxi routes.
 let aggregateSelectionLayer = null;
@@ -3551,6 +3563,7 @@ function buildReportTable() {
     inp.addEventListener('input', event => {
       const seg = state.segmentsB[parseInt(event.target.dataset.idx, 10)];
       if (seg) seg._diameterOverride = parseFloat(event.target.value) || 0;
+      invalidateFilteredSummary('input');
       recomputeAll();
     });
   });
@@ -3854,6 +3867,7 @@ function updateResultMap(matching, fitMapToSelection = false) {
 }
 
 function applyProvinceFilter(fitMapToSelection = false) {
+  invalidateFilteredSummary('filter');
   window.permissionOutShowPeaOffice?.(selectedPeaOfficeId());
   const selectedProvinces = getSelectedProvinces();
   const regions = selectedPeaRegions();
@@ -3973,69 +3987,90 @@ function recomputeAll() {
   const selectedCableStatuses = getSelectedCableStatuses();
   const activeCategories = getActiveCategories();
 
-  let totalPoles = 0;
-  let filteredSegmentCount = 0;
-  const cost = { new: 0, same: 0, remove: 0 };
-  const km = { new: 0, same: 0, remove: 0 };
-  let costFiltered = 0;
-  state.segmentsB.forEach((seg, i) => {
+  const sourceRevision = typeof filteredSummarySourceRevision === 'number'
+    ? filteredSummarySourceRevision
+    : state.segmentsB.map(seg => `${seg.status}:${seg.length}:${seg.allowed}`).join('|');
+  const inputRevision = typeof filteredSummaryInputRevision === 'number'
+    ? filteredSummaryInputRevision
+    : `${rateB}:${polesPerKm}:${document.getElementById('surchargePct').value}`;
+  const filterRevision = typeof filteredSummaryFilterRevision === 'number'
+    ? filteredSummaryFilterRevision
+    : JSON.stringify({ active, selectedProvinces, activeOverlaps, selectedCableStatuses, activeCategories });
+  const memoKey = `${sourceRevision}:${inputRevision}:${filterRevision}`;
+  const summaryMemo = typeof filteredSummaryMemo !== 'undefined'
+    ? filteredSummaryMemo
+    : (recomputeAll.memo || (recomputeAll.memo = new Map()));
+  let summary = summaryMemo.get(memoKey);
+  if (!summary) {
+    let totalPoles = 0;
+    let filteredSegmentCount = 0;
+    const cost = { new: 0, same: 0, remove: 0 };
+    const km = { new: 0, same: 0, remove: 0 };
+    let costFiltered = 0;
+    const rows = state.segmentsB.map(seg => {
+      const st = STATUS_META[seg.status] ? seg.status : 'new';
+      const billing = billingForSegment(seg, rateB, polesPerKm);
+      const inReportScope = segmentMatchesReportFilters(seg, selectedProvinces, activeOverlaps, selectedCableStatuses, activeCategories);
+      const included = active[st] && inReportScope;
+      if (included) {
+        filteredSegmentCount++;
+        cost[st] += billing.cost;
+        km[st] += billing.km;
+        costFiltered += billing.cost;
+        totalPoles += billing.poles;
+      }
+      return { seg, st, billing, included };
+    });
+    const kmFiltered = km.new + km.same + km.remove;
+    const subtotal = costFiltered;
+    const surchargePct = parseFloat(document.getElementById('surchargePct').value) || 0;
+    const surcharge = subtotal * (surchargePct / 100);
+    summary = { rows, totalPoles, filteredSegmentCount, cost, km, kmFiltered, subtotal, surcharge, total: subtotal + surcharge };
+    summaryMemo.set(memoKey, summary);
+  }
+
+  summary.rows.forEach(({ seg, st, billing, included }) => {
     const row = seg._reportRow;
     const polesEl = row ? row.querySelector('[id^="poles-"]') : null;
     const costEl = row ? row.querySelector('[id^="rowcost-"]') : null;
-    const st = STATUS_META[seg.status] ? seg.status : 'new';
-    const billing = billingForSegment(seg, rateB, polesPerKm);
-    const segKm = billing.km;
     const poles = billing.poles;
     const segCost = billing.cost;
-    const inReportScope = segmentMatchesReportFilters(seg, selectedProvinces, activeOverlaps, selectedCableStatuses, activeCategories);
-    const included = active[st] && inReportScope;
     if (!included) {
       if (polesEl) polesEl.textContent = '—';
       if (costEl) costEl.textContent = '—';
       return;
     }
-    filteredSegmentCount++;
-    cost[st] += segCost;
-    km[st] += segKm;
-    costFiltered += segCost;
-    totalPoles += poles;
     if (polesEl) polesEl.textContent = poles;
     if (costEl) costEl.textContent = fmtNum(segCost);
   });
 
   const totalPolesEl = document.getElementById('statTotalPoles');
-  if (totalPolesEl) totalPolesEl.textContent = totalPoles.toLocaleString('th-TH');
-
-  const kmFiltered = km.new + km.same + km.remove;
-  const subtotal = costFiltered;
-  const surchargePct = parseFloat(document.getElementById('surchargePct').value) || 0;
-  const surcharge = subtotal * (surchargePct / 100);
-  const total = subtotal + surcharge;
+  if (totalPolesEl) totalPolesEl.textContent = summary.totalPoles.toLocaleString('th-TH');
 
   const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
   const setOpacity = (id, on) => { const el = document.getElementById(id); if (el) el.style.opacity = on ? '1' : '0.4'; };
-  setTxt('costNewVal', fmtNum(cost.new)); setTxt('distNewKm', km.new.toFixed(3)); setOpacity('rowCostNew', active.new);
-  setTxt('costSameVal', fmtNum(cost.same)); setTxt('distSameKm', km.same.toFixed(3)); setOpacity('rowCostSame', active.same);
-  setTxt('costRemoveVal', fmtNum(cost.remove)); setTxt('distRemoveKm', km.remove.toFixed(3)); setOpacity('rowCostRemove', active.remove);
+  setTxt('costNewVal', fmtNum(summary.cost.new)); setTxt('distNewKm', summary.km.new.toFixed(3)); setOpacity('rowCostNew', active.new);
+  setTxt('costSameVal', fmtNum(summary.cost.same)); setTxt('distSameKm', summary.km.same.toFixed(3)); setOpacity('rowCostSame', active.same);
+  setTxt('costRemoveVal', fmtNum(summary.cost.remove)); setTxt('distRemoveKm', summary.km.remove.toFixed(3)); setOpacity('rowCostRemove', active.remove);
 
-  setTxt('distNonB', kmFiltered.toFixed(3));
-  setTxt('statNonB', fmtKm(km.new * 1000));
-  setTxt('statOverlap', fmtKm(km.remove * 1000));
-  setTxt('costB', fmtNum(costFiltered));
-  document.getElementById('costSubtotal').textContent = fmtNum(subtotal);
-  document.getElementById('costSurcharge').textContent = fmtNum(surcharge);
-  document.getElementById('costTotal').textContent = fmtNum(total) + ' บาท';
-  document.getElementById('costTotalBig').textContent = fmtNum(total);
+  setTxt('distNonB', summary.kmFiltered.toFixed(3));
+  setTxt('statNonB', fmtKm(summary.km.new * 1000));
+  setTxt('statOverlap', fmtKm(summary.km.remove * 1000));
+  setTxt('costB', fmtNum(summary.subtotal));
+  document.getElementById('costSubtotal').textContent = fmtNum(summary.subtotal);
+  document.getElementById('costSurcharge').textContent = fmtNum(summary.surcharge);
+  document.getElementById('costTotal').textContent = fmtNum(summary.total) + ' บาท';
+  document.getElementById('costTotalBig').textContent = fmtNum(summary.total);
 
   const statTotalCost = document.getElementById('statTotalCost');
-  if (statTotalCost) statTotalCost.innerHTML = `<span class="liveDot"></span>${fmtNum(total)}`;
+  if (statTotalCost) statTotalCost.innerHTML = `<span class="liveDot"></span>${fmtNum(summary.total)}`;
   window.dispatchEvent(new CustomEvent('permissionout:filtered-summary', {
-    detail: { segmentCount: filteredSegmentCount, distanceKm: kmFiltered }
+    detail: { segmentCount: summary.filteredSegmentCount, distanceKm: summary.kmFiltered, totalPoles: summary.totalPoles, cost: summary.total, memoKey }
   }));
 }
 
 ['rateB', 'polesPerKm', 'surchargePct'].forEach(id => {
-  document.getElementById(id).addEventListener('input', recomputeAll);
+  document.getElementById(id).addEventListener('input', () => { invalidateFilteredSummary('input'); recomputeAll(); });
 });
 
 function updateAnalysisLoading(title, detail) {
@@ -4240,6 +4275,7 @@ async function runAnalysis(options = {}) {
     state.removeLen = removeLen;
     state.segmentsB = resB.segments;
     state.mapSourceLines = [...linesA, ...linesB];
+    invalidateFilteredSummary('source');
     exportSelectionRevision++;
     exportOverlapGroupCache.clear();
     kmlMaxiReferenceCache.clear();
@@ -6212,6 +6248,7 @@ function clearAll() {
 
   // Reset analysis state
   state = { totalA: 0, totalB: 0, nonOverlapB: 0, segmentsB: [], mapSourceLines: [], removedA: 0, removedB: 0 };
+  invalidateFilteredSummary('source');
   previews = { BASE: null, COMPARE: null };
   aggregateResultMode = false;
   maxiMapStatuses = null;

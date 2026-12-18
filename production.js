@@ -27,6 +27,7 @@
       } catch { /* storage may be unavailable */ }
     }
     console.info('[permission-out] cleared UI storage', { reason, cleared, preserved: LOCAL_KEY });
+    window.dispatchEvent(new CustomEvent('permissionout:cleared', { detail: { reason } }));
     return cleared;
   }
   const titleInput = document.getElementById('projectTitle');
@@ -85,6 +86,8 @@
   const compareCatalogSelected = new Set();
   const ufmBaseCatalogSelected = new Set();
   const compareAnalysisCache = new Map();
+  // Keep catalog payload reads bounded so selected files finish without a request storm.
+  const CATALOG_FETCH_CONCURRENCY = 3;
   let compareCatalogManifest = null;
   let compareCatalogIndex = new Map();
   let compareCatalogRenderLimit = 120;
@@ -540,12 +543,12 @@
   function fetchBaseAnalysis(item) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (baseAnalysisCache.has(cacheKey)) return baseAnalysisCache.get(cacheKey);
-    const request = item.managed ? fetchManagedAnalysis(item) : authenticatedFetch(uihAssetUrl(item.analysisPath)).then(async response => {
+    const request = (item.managed ? fetchManagedAnalysis(item) : authenticatedFetch(uihAssetUrl(item.analysisPath)).then(async response => {
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(stream).json();
-    }).catch(error => {
+    })).catch(error => {
       baseAnalysisCache.delete(cacheKey);
       throw error;
     });
@@ -561,13 +564,10 @@
     try {
       if (!selectedItems.length) return [];
       updateBaseCatalogSummary(`กำลังอ่าน PEA ฝั่ง${roleLabel} ${selectedItems.length.toLocaleString('th-TH')} ชุด…`);
-      const results = [];
-      for (let offset = 0; offset < selectedItems.length; offset += 3) {
-        results.push(...await Promise.all(selectedItems.slice(offset, offset + 3).map(async item => ({
-          item,
-          payload: await fetchBaseAnalysis(item)
-        }))));
-      }
+      const results = await mapWithConcurrency(selectedItems, CATALOG_FETCH_CONCURRENCY, async item => ({
+        item,
+        payload: await fetchBaseAnalysis(item)
+      }));
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
       updateBaseCatalogSummary(`PEA ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
@@ -682,12 +682,12 @@
   function fetchCompareAnalysis(item) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (compareAnalysisCache.has(cacheKey)) return compareAnalysisCache.get(cacheKey);
-    const request = item.managed ? fetchManagedAnalysis(item) : authenticatedFetch(ufmAssetUrl(item.analysisPath)).then(async response => {
+    const request = (item.managed ? fetchManagedAnalysis(item) : authenticatedFetch(ufmAssetUrl(item.analysisPath)).then(async response => {
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(stream).json();
-    }).catch(error => {
+    })).catch(error => {
       compareAnalysisCache.delete(cacheKey);
       throw error;
     });
@@ -703,13 +703,10 @@
     try {
       if (!selectedItems.length) return [];
       updateCompareCatalogSummary(`กำลังอ่าน UFM ฝั่ง${roleLabel} ${selectedItems.length.toLocaleString('th-TH')} ชุด…`);
-      const results = [];
-      for (let offset = 0; offset < selectedItems.length; offset += 3) {
-        results.push(...await Promise.all(selectedItems.slice(offset, offset + 3).map(async item => ({
-          item,
-          payload: await fetchCompareAnalysis(item)
-        }))));
-      }
+      const results = await mapWithConcurrency(selectedItems, CATALOG_FETCH_CONCURRENCY, async item => ({
+        item,
+        payload: await fetchCompareAnalysis(item)
+      }));
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
       updateCompareCatalogSummary(`UFM ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
@@ -1166,7 +1163,10 @@
     try {
       const payload = await authenticatedJson('/api/data/billing-formula?code=permission_fee');
       const formula = payload.formula;
-      if (formula) window.permissionOutBillingFormula = { ...formula, source: 'supabase' };
+      if (formula) {
+        window.permissionOutBillingFormula = { ...formula, source: 'supabase' };
+        window.dispatchEvent(new CustomEvent('permissionout:formula-reloaded'));
+      }
     } catch (error) {
       console.warn('Using local billing formula fallback:', error.message);
     }
