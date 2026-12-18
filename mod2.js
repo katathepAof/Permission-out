@@ -19,6 +19,7 @@
   let modalDirty = false;
 
   function clearUiStorage(reason) {
+    invalidateSearchIndex();
     const cleared = [];
     for (const storage of [window.localStorage, window.sessionStorage]) {
       try {
@@ -50,6 +51,9 @@
     notifications: [],
     routeArea: '',
     routeRequest: 0,
+    searchIndex: null,
+    searchIndexSites: null,
+    searchIndexRevision: 0,
     commentLastSeenAt: localStorage.getItem(COMMENT_NOTIFICATIONS_KEY) || ''
   };
 
@@ -912,6 +916,7 @@
       } while (after > 0);
 
       state.sites = sites;
+      invalidateSearchIndex();
       state.loaded = true;
       populateFilters();
       applyFilters(false);
@@ -946,6 +951,33 @@
 
   function selectedValues(select) {
     return new Set([...select.selectedOptions].map(option => option.value).filter(Boolean));
+  }
+
+  function invalidateSearchIndex() {
+    state.searchIndex = null;
+    state.searchIndexSites = null;
+    state.searchIndexRevision += 1;
+  }
+
+  function searchableSiteText(site) {
+    return [
+      site.siteCode,
+      site.siteName,
+      site.province,
+      site.district,
+      site.regional,
+      site.area,
+      site.grade,
+      site.nodeEquipment,
+      site.owner
+    ].join(' ').toLocaleLowerCase('th');
+  }
+
+  function getSearchIndex() {
+    if (state.searchIndex && state.searchIndexSites === state.sites) return state.searchIndex;
+    state.searchIndex = state.sites.map(site => ({ site, searchable: searchableSiteText(site) }));
+    state.searchIndexSites = state.sites;
+    return state.searchIndex;
   }
 
   function renderAreaDropdown() {
@@ -1014,26 +1046,23 @@
     const selections = Object.fromEntries(
       Object.entries(filterElements).map(([key, select]) => [key, selectedValues(select)])
     );
-    const filterScope = state.sites.filter(site =>
-      Object.entries(selections).every(([key, values]) => !values.size || values.has(site[key]))
-    );
-    state.filtered = filterScope.filter(site => {
-      if (query) {
-        const haystack = [
-          site.siteCode,
-          site.siteName,
-          site.province,
-          site.district,
-          site.regional,
-          site.area,
-          site.grade,
-          site.nodeEquipment,
-          site.owner
-        ].join(' ').toLocaleLowerCase('th');
-        if (!haystack.includes(query)) return false;
+    const selectionEntries = Object.entries(selections);
+    const filterScope = [];
+    const filtered = [];
+    for (const entry of getSearchIndex()) {
+      const { site } = entry;
+      let matchesSelections = true;
+      for (const [key, values] of selectionEntries) {
+        if (values.size && !values.has(site[key])) {
+          matchesSelections = false;
+          break;
+        }
       }
-      return true;
-    });
+      if (!matchesSelections) continue;
+      filterScope.push(site);
+      if (!query || entry.searchable.includes(query)) filtered.push(site);
+    }
+    state.filtered = filtered;
     state.searchActive = Boolean(query);
     state.mapSites = state.searchActive ? buildSearchContext(filterScope, state.filtered) : state.filtered;
     updateMetrics();
@@ -1643,6 +1672,7 @@
         const updatedSite = featureToSite(result.site);
         updatedSite.sourceProperties = { ...site.sourceProperties, ...updatedSite.sourceProperties };
         Object.assign(site, updatedSite);
+        invalidateSearchIndex();
         closeModal(true);
         applyFilters(false);
         await loadCommentNotifications({ silent: true }).catch(() => {});
@@ -1665,6 +1695,7 @@
     try {
       await authenticatedJson(`/api/mod2/sites/${site.id}`, { method: 'DELETE' });
       state.sites = state.sites.filter(item => item.id !== site.id);
+      invalidateSearchIndex();
       map.closePopup();
       closeSiteDetail();
       populateFilters();
@@ -2072,6 +2103,7 @@
     const previousUser = state.user;
     state.user = session?.user || null;
     state.profile = null;
+    invalidateSearchIndex();
     if (previousUser && !state.user) clearUiStorage('session_revoked');
     if (state.user) {
       try {
@@ -2091,6 +2123,7 @@
     updateAccountUi();
     if (!state.user) {
       state.sites = [];
+      invalidateSearchIndex();
       state.filtered = [];
       state.loaded = false;
       state.notifications = [];
