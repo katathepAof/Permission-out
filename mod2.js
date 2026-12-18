@@ -2500,6 +2500,7 @@
   }
 
   function handleSiteSearchKeydown(event) {
+    if (state.searchComposing || event.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && !elements.mapSearchSuggestions.hidden) {
       event.preventDefault();
       hideSearchSuggestions();
