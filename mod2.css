@@ -165,7 +165,7 @@ body.mod2-map-focus .map-card{
 .mod2-body .leaflet-tooltip{padding:5px 8px;border:1px solid #cbd9e6;border-radius:7px;background:rgba(255,255,255,.96);box-shadow:0 5px 16px rgba(15,38,63,.16);color:#24425f;font:600 .61rem 'IBM Plex Sans Thai',sans-serif}
 .map-loading{position:absolute;z-index:750;inset:0;display:flex;align-items:center;justify-content:center;flex-direction:column;gap:7px;background:rgba(244,248,252,.9);color:#244765;backdrop-filter:blur(3px)}
 .map-loading[hidden]{display:none}
-.map-loading strong{font-size:.8rem}.map-loading small{color:#74869a;font-size:.64rem}
+.map-loading strong{font-size:.8rem}.map-loading small{color:#74869a;font-size:.64rem;text-align:center}.map-loading-retry{height:32px;margin-top:5px;padding:0 12px;border:1px solid #2b73b2;border-radius:8px;background:#fff;color:#245f91;font:700 .62rem 'IBM Plex Sans Thai',sans-serif;cursor:pointer}.map-loading-retry:hover{background:#eaf3fb}
 .loading-spinner{width:28px;height:28px;border:3px solid #d8e6f2;border-top-color:#2b73b2;border-radius:50%;animation:spin .8s linear infinite}
 @keyframes spin{to{transform:rotate(360deg)}}
 .map-legend{position:absolute;z-index:700;left:12px;bottom:12px}

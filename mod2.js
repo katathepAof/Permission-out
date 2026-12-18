@@ -48,6 +48,8 @@
     viewMode: 'overview',
     loaded: false,
     loading: false,
+    loadRequestId: '',
+    loadRevision: 0,
     cluster: true,
     density: false,
     notifications: [],
@@ -198,6 +200,7 @@
   elements.showMaxiRoutes = document.getElementById('showMaxiRoutes');
   elements.showRd03Routes = document.getElementById('showRd03Routes');
   elements.mod1RouteStatus = document.getElementById('mod1RouteStatus');
+  elements.retryLoadBtn = document.getElementById('retryLoadBtn');
   elements.filterAreaToggle = document.getElementById('filterAreaToggle');
   elements.filterAreaPanel = document.getElementById('filterAreaPanel');
   elements.filterAreaOptions = document.getElementById('filterAreaOptions');
@@ -251,6 +254,7 @@
   let searchTimer = 0;
   let notificationTimer = 0;
   let mapRenderFrame = 0;
+  let markerGeneration = 0;
   let mapAutoFocusFrame = 0;
   let mapFocusInProgress = false;
   const markerIconCache = new Map();
@@ -317,6 +321,7 @@
   function setLoading(visible, detail = '') {
     elements.mapLoading.hidden = !visible;
     if (detail) elements.loadingDetail.textContent = detail;
+    if (elements.retryLoadBtn) elements.retryLoadBtn.hidden = visible;
   }
 
   function beforeUnloadGuard(event) {
@@ -872,7 +877,7 @@
     const sourceProperties = { ...properties, ...futureProperties };
     delete sourceProperties.extra_properties;
     const coordinates = feature?.geometry?.coordinates || [];
-    return {
+    const site = {
       id: feature.id,
       siteCode: String(properties.site_code || ''),
       siteName: String(properties.site_name || ''),
@@ -897,11 +902,51 @@
       remark: String(properties.remark || ''),
       sourceProperties
     };
+    if (!Number.isInteger(Number(site.id)) || Number(site.id) <= 0) throw new Error('ข้อมูล Site มี ID ไม่ถูกต้อง');
+    if (!site.siteCode || !Number.isFinite(site.latitude) || !Number.isFinite(site.longitude)
+      || !Number.isFinite(site.customers) || !Number.isFinite(site.opexYearly)) {
+      throw new Error('ข้อมูล Site มีรหัสหรือพิกัดไม่ถูกต้อง');
+    }
+    return site;
+  }
+
+  function validateSitePage(payload, after, previousId, trusted) {
+    if (!payload || payload.type !== 'FeatureCollection' || !Array.isArray(payload.features)) {
+      throw new Error('ข้อมูล Site ไม่ใช่ FeatureCollection');
+    }
+    if (!Number.isInteger(payload.count) || payload.count < 0 || payload.count > 500 || payload.count !== payload.features.length) {
+      throw new Error('จำนวนข้อมูล Site ในหน้าที่ได้รับไม่ถูกต้อง');
+    }
+    for (const key of ['authEpoch', 'accountId', 'scope', 'requestId', 'revision']) {
+      if (payload[key] !== undefined && payload[key] !== trusted[key]) throw new Error(`ข้อมูล Site ${key} เปลี่ยนระหว่างโหลด`);
+    }
+    const pageSites = payload.features.map(featureToSite);
+    const seen = new Set();
+    let lastId = previousId;
+    for (const site of pageSites) {
+      const id = Number(site.id);
+      if (seen.has(id) || id <= lastId) throw new Error('ข้อมูล Site มี ID ซ้ำหรือไม่เรียงตามลำดับ');
+      seen.add(id);
+      lastId = id;
+    }
+    const nextAfter = payload.nextAfter === null ? null : Number(payload.nextAfter);
+    if (payload.nextAfter !== null && (!Number.isInteger(nextAfter) || nextAfter <= previousId)) throw new Error('cursor ของข้อมูล Site ไม่ถูกต้อง');
+    if (pageSites.length && nextAfter !== pageSites.at(-1).id) throw new Error('cursor ของข้อมูล Site ไม่ตรงกับ ID สุดท้ายของหน้า');
+    return { pageSites, nextAfter };
   }
 
   async function loadSites(force = false) {
     if (!state.user || state.loading || (state.loaded && !force)) return;
     state.loading = true;
+    const requestId = loadRequestId();
+    state.loadRequestId = requestId;
+    const revision = ++state.loadRevision;
+    const trusted = { requestId, revision, accountId: state.user.id, scope: profileScopeKey(state.profile), authEpoch: state.user.id };
+    state.loaded = false;
+    state.filtered = [];
+    state.mapSites = [];
+    updateMetrics();
+    renderMap();
     setLoading(true, 'กำลังอ่านข้อมูลจาก Supabase…');
     setHealth('กำลังโหลด');
     elements.reloadBtn.disabled = true;
@@ -909,28 +954,44 @@
       const sites = [];
       let after = 0;
       let page = 0;
+      let previousId = 0;
+      let sawNonemptyPage = false;
+      let terminal = false;
       do {
         const payload = await authenticatedJson(`/api/mod2/sites?after=${after}&limit=500`);
-        const pageSites = (payload.features || []).map(featureToSite).filter(site => (
-          site.siteCode && Number.isFinite(site.latitude) && Number.isFinite(site.longitude)
-        ));
+        if (requestId !== state.loadRequestId || trusted.accountId !== state.user?.id || trusted.scope !== profileScopeKey(state.profile)) throw new Error('การโหลดข้อมูล Site ถูกแทนที่');
+        const { pageSites, nextAfter } = validateSitePage(payload, after, previousId, trusted);
         sites.push(...pageSites);
-        after = Number(payload.nextAfter || 0);
+        if (pageSites.length) {
+          sawNonemptyPage = true;
+          previousId = Number(pageSites.at(-1).id);
+        }
+        after = nextAfter;
         page += 1;
-        elements.loadingDetail.textContent = `โหลดแล้ว ${sites.length.toLocaleString('th-TH')} sites`;
-        if (!payload.count || Number(payload.count) < 500 || !payload.nextAfter) break;
-        if (page > 20) throw new Error('ข้อมูลแบ่งหน้ามากกว่าที่ระบบรองรับ');
+        elements.loadingDetail.textContent = `รับแล้ว ${sites.length.toLocaleString('th-TH')} ไซต์ · ยังตรวจความครบไม่ได้`;
+        setHealth(`รับแล้ว ${sites.length.toLocaleString('th-TH')} ไซต์`);
+        terminal = payload.count === 0 && pageSites.length === 0 && nextAfter === null && sawNonemptyPage;
+        if (terminal) break;
+        if (page >= 20) throw new Error('ข้อมูลยังตรวจความครบไม่ได้: ถึงขีดจำกัด 20 หน้า');
+        if (nextAfter === null) throw new Error('ข้อมูล Site จบหน้าโดยไม่มีหลักฐาน terminal ที่ตรวจสอบได้');
       } while (after > 0);
+      if (!terminal) throw new Error('ข้อมูล Site ยังไม่ครบถ้วน');
 
+      if (requestId !== state.loadRequestId) return;
       state.sites = sites;
       invalidateSearchIndex();
       state.loaded = true;
       populateFilters();
       applyFilters(false);
-      fitAll();
       setHealth(`${sites.length.toLocaleString('th-TH')} sites`, 'ready');
       toast(`โหลดข้อมูล MOD 2 สำเร็จ ${sites.length.toLocaleString('th-TH')} sites`, 'success');
     } catch (error) {
+      if (requestId !== state.loadRequestId) return;
+      state.loaded = false;
+      state.filtered = [];
+      state.mapSites = [];
+      updateMetrics();
+      renderMap();
       setHealth('โหลดไม่สำเร็จ', 'error');
       elements.loadingDetail.textContent = error.message;
       if (error.status === 401 || error.code === 'account_inactive' || error.code === 'permission_denied') {
@@ -943,10 +1004,14 @@
       } else {
         toast(`โหลดข้อมูลไม่สำเร็จ: ${error.message}`, 'error');
       }
-      throw error;
+      elements.mapLoading.hidden = false;
+      if (elements.retryLoadBtn) elements.retryLoadBtn.hidden = false;
+      return false;
     } finally {
-      state.loading = false;
-      setLoading(false);
+      if (requestId === state.loadRequestId) {
+        state.loading = false;
+        if (state.loaded) setLoading(false);
+      }
       elements.reloadBtn.disabled = false;
     }
   }
@@ -1205,6 +1270,13 @@
   }
 
   function updateMetrics() {
+    if (!state.loaded) {
+      for (const element of [elements.metricSites, elements.metricCustomers, elements.metricNodes, elements.metricOwners, elements.mapSearchCount, elements.overviewSiteCount, elements.overviewProvinceCount, elements.overviewCustomerCount]) element.textContent = '—';
+      elements.mapSearchCount.setAttribute('aria-label', 'ยังตรวจความครบไม่ได้');
+      elements.mapContextStatus.hidden = true;
+      elements.mapEmptyState.hidden = true;
+      return;
+    }
     const sites = state.filtered;
     elements.metricSites.textContent = sites.length.toLocaleString('th-TH');
     elements.metricCustomers.textContent = sites.reduce((sum, site) => sum + site.customers, 0).toLocaleString('th-TH');
@@ -1843,7 +1915,7 @@
     return '#222957';
   }
 
-  function renderThailandOverview(sites) {
+  function renderThailandOverview(sites, target = overviewHexLayer) {
     const bins = overviewHexBins(sites);
     const maximum = Math.max(1, ...bins.map(bin => bin.sites.length));
     for (const bin of bins) {
@@ -1863,7 +1935,7 @@
           const bounds = L.latLngBounds(bin.sites.map(site => [site.latitude, site.longitude]));
           map.flyToBounds(bounds, { padding: [70, 70], maxZoom: 12, duration: .45 });
         })
-        .addTo(overviewHexLayer);
+        .addTo(target);
     }
   }
 
@@ -1879,34 +1951,39 @@
 
   function renderMap() {
     window.cancelAnimationFrame(mapRenderFrame);
+    const generation = ++markerGeneration;
     mapCard?.classList.add('is-rendering');
     mapRenderFrame = window.requestAnimationFrame(() => {
       const startedAt = performance.now();
-      renderMapNow();
-      const duration = performance.now() - startedAt;
-      window.__mod2Perf = window.__mod2Perf || { filters: [], renders: [] };
-      window.__mod2Perf.renders = window.__mod2Perf.renders || [];
-      window.__mod2Perf.renders.push({ duration, viewMode: state.viewMode, sites: state.mapSites.length });
-      if (window.__mod2Perf.renders.length > 20) window.__mod2Perf.renders.shift();
-      console.debug('[mod2] renderMap breakdown', { duration, sites: state.mapSites.length });
-      window.requestAnimationFrame(() => mapCard?.classList.remove('is-rendering'));
+      renderMapNow(generation).then(duration => {
+        if (generation !== markerGeneration) return;
+        window.__mod2Perf = window.__mod2Perf || { filters: [], renders: [] };
+        window.__mod2Perf.renders = window.__mod2Perf.renders || [];
+        window.__mod2Perf.renders.push({ duration, viewMode: state.viewMode, sites: state.mapSites.length });
+        if (window.__mod2Perf.renders.length > 20) window.__mod2Perf.renders.shift();
+        console.debug('[mod2] renderMap breakdown', { duration, sites: state.mapSites.length });
+        window.requestAnimationFrame(() => mapCard?.classList.remove('is-rendering'));
+      });
     });
   }
 
-  function renderMapNow() {
+  async function renderMapNow(generation) {
     map.closePopup();
     siteLayer.clearLayers();
     overviewHexLayer.clearLayers();
+    const siteTarget = L.layerGroup();
+    const overviewTarget = L.layerGroup();
     if (state.viewMode === 'overview') {
-      renderThailandOverview(state.filtered);
-      return;
+      renderThailandOverview(state.filtered, overviewTarget);
+      if (generation === markerGeneration) overviewTarget.addTo(overviewHexLayer);
+      return 0;
     }
     const renderSites = map.getZoom() >= 10 && !state.searchActive
       ? state.mapSites.filter(site => map.getBounds().pad(.35).contains([site.latitude, site.longitude]))
       : state.mapSites;
     if (state.density) {
       const maxCustomers = Math.max(1, ...renderSites.map(site => site.customers));
-      for (const site of renderSites) {
+      for (const [index, site] of renderSites.entries()) {
         const ratio = Math.max(.15, site.customers / maxCustomers);
         const layer = L.circleMarker([site.latitude, site.longitude], {
           radius: 4 + Math.sqrt(ratio) * 10,
@@ -1915,8 +1992,10 @@
           fillOpacity: .22 + ratio * .38,
           renderer: mapRenderer
         });
-        bindLazySitePopup(layer, site).addTo(siteLayer);
+        bindLazySitePopup(layer, site).addTo(siteTarget);
+        if (index % 80 === 79) await new Promise(resolve => window.requestAnimationFrame(resolve));
       }
+      if (generation === markerGeneration) siteTarget.addTo(siteLayer);
       return;
     }
 
@@ -1925,6 +2004,7 @@
       : renderSites.map(site => [site]);
     const matchedIds = new Set(state.filtered.map(site => String(site.id)));
     for (const [groupIndex, group] of groups.entries()) {
+      if (generation !== markerGeneration) return 0;
       if (group.length === 1) {
         const site = group[0];
         const marker = L.marker([site.latitude, site.longitude], {
@@ -1932,8 +2012,9 @@
           title: `${site.siteCode}${site.siteName ? ` · ${site.siteName}` : ''}`,
           riseOnHover: true
         });
-        bindLazySitePopup(marker, site).addTo(siteLayer);
+        bindLazySitePopup(marker, site).addTo(siteTarget);
         marker.getElement()?.querySelector('.mod2-marker-motion')?.style.setProperty('--marker-delay', `${Math.min(groupIndex, 12) * 14}ms`);
+        if (groupIndex % 80 === 79) await new Promise(resolve => window.requestAnimationFrame(resolve));
         continue;
       }
       const latitude = group.reduce((sum, site) => sum + site.latitude, 0) / group.length;
@@ -1947,9 +2028,11 @@
       });
       const clusterMarker = L.marker([latitude, longitude], { icon })
         .on('click', () => map.flyTo([latitude, longitude], Math.min(map.getZoom() + 2, 14), { duration: .35 }))
-        .addTo(siteLayer);
+        .addTo(siteTarget);
       clusterMarker.getElement()?.querySelector('.mod2-marker-motion')?.style.setProperty('--marker-delay', `${Math.min(groupIndex, 12) * 14}ms`);
+      if (groupIndex % 80 === 79) await new Promise(resolve => window.requestAnimationFrame(resolve));
     }
+    if (generation === markerGeneration) siteTarget.addTo(siteLayer);
   }
 
   function renderLegend() {
@@ -2147,6 +2230,10 @@
   }
 
   function exportCsv() {
+    if (!state.loaded) {
+      toast('ข้อมูลยังตรวจความครบไม่ได้ กรุณาลองใหม่ก่อนส่งออก', 'error');
+      return;
+    }
     const exportSites = isAdmin() ? state.sites : state.filtered;
     if (!exportSites.length) {
       toast('ไม่มีข้อมูลสำหรับส่งออก', 'error');
@@ -2353,6 +2440,7 @@
   elements.clearMapFilters.addEventListener('click', () => resetAllFilters({ focusSearch: true, autoFit: true }));
   elements.emptyResetFilters.addEventListener('click', () => resetAllFilters({ focusSearch: true, autoFit: true }));
   elements.reloadBtn.addEventListener('click', () => loadSites(true).catch(() => {}));
+  elements.retryLoadBtn?.addEventListener('click', () => loadSites(true).catch(() => {}));
   elements.overviewBtn.addEventListener('click', () => setViewMode('overview'));
   elements.clusterBtn.addEventListener('click', () => setViewMode('sites'));
   elements.heatBtn.addEventListener('click', () => setViewMode('density'));
