@@ -18,6 +18,7 @@
   const PROJECTS_KEY = 'permission-out.projects.v2';
   let modalDirty = false;
   let filterRenderTimer = 0;
+  let areaOptionsSignature = '';
 
   function clearUiStorage(reason) {
     invalidateSearchIndex();
@@ -55,6 +56,7 @@
     searchIndex: null,
     searchIndexSites: null,
     searchIndexRevision: 0,
+    filterOptionsCache: new Map(),
     commentLastSeenAt: localStorage.getItem(COMMENT_NOTIFICATIONS_KEY) || ''
   };
 
@@ -811,6 +813,7 @@
   }
 
   async function syncMod1RouteLayers() {
+    const startedAt = performance.now();
     closeMod1RouteDetail();
     const areas = [...selectedValues(filterElements.area)];
     const areaLabel = areas.join(', ');
@@ -829,11 +832,13 @@
       elements.showRd03Routes.checked = false;
       elements.mod1RouteStatus.textContent = 'เลือก UIH Area ก่อนเพื่อแสดงเส้นทาง';
       state.routeArea = '';
+      recordPerfPhase('syncMod1RouteLayers', startedAt, { areas: 0 });
       return;
     }
     state.routeArea = areaLabel;
     if (!enabledTypes.length) {
       elements.mod1RouteStatus.textContent = `เลือก Maxi หรือ RD03 สำหรับพื้นที่ ${areaLabel}`;
+      recordPerfPhase('syncMod1RouteLayers', startedAt, { areas: areas.length, types: 0 });
       return;
     }
     elements.mod1RouteFilters.disabled = true;
@@ -855,6 +860,7 @@
         enabledTypes.forEach(type => mod1RouteLayers[type].addTo(map));
         elements.mod1RouteFilters.disabled = false;
       }
+      recordPerfPhase('syncMod1RouteLayers', startedAt, { areas: areas.length, types: enabledTypes.length });
     }
   }
 
@@ -958,6 +964,15 @@
     state.searchIndex = null;
     state.searchIndexSites = null;
     state.searchIndexRevision += 1;
+    state.filterOptionsCache.clear();
+    areaOptionsSignature = '';
+  }
+
+  function recordPerfPhase(name, startedAt, details = {}) {
+    window.__mod2Perf = window.__mod2Perf || { filters: [], renders: [], phases: [] };
+    window.__mod2Perf.phases = window.__mod2Perf.phases || [];
+    window.__mod2Perf.phases.push({ name, duration: performance.now() - startedAt, ...details });
+    if (window.__mod2Perf.phases.length > 40) window.__mod2Perf.phases.shift();
   }
 
   function searchableSiteText(site) {
@@ -988,6 +1003,14 @@
       ? 'ทั้งหมด'
       : selected.size === 1 ? [...selected][0] : `เลือก ${selected.size.toLocaleString('th-TH')} Area`;
     elements.filterAreaToggle.title = selected.size ? [...selected].join(', ') : 'ทั้งหมด';
+    const optionsSignature = options.map(option => option.value).join('\u0001');
+    if (optionsSignature === areaOptionsSignature) {
+      elements.filterAreaOptions.querySelectorAll('input[type="checkbox"]').forEach(checkbox => {
+        checkbox.checked = selected.has(checkbox.value);
+      });
+      return;
+    }
+    areaOptionsSignature = optionsSignature;
     const fragment = document.createDocumentFragment();
     for (const option of options) {
       const label = document.createElement('label');
@@ -1009,35 +1032,51 @@
   }
 
   function populateFilters() {
+    const startedAt = performance.now();
     const upstreamSelections = {};
     for (const key of FILTER_CASCADE_ORDER) {
       const select = filterElements[key];
       const selected = selectedValues(select);
-      const candidateSites = state.sites.filter(site =>
-        Object.entries(upstreamSelections).every(([upstreamKey, values]) =>
-          !values.size || values.has(site[upstreamKey])
-        )
-      );
-      const availableValues = uniqueValues(key, candidateSites);
+      const upstreamKey = Object.entries(upstreamSelections)
+        .map(([upstream, values]) => `${upstream}:${[...values].sort().join(',')}`)
+        .join('|');
+      const cacheKey = `${state.searchIndexRevision}:${key}:${upstreamKey}`;
+      let availableValues = state.filterOptionsCache.get(cacheKey);
+      if (!availableValues) {
+        const candidateSites = state.sites.filter(site =>
+          Object.entries(upstreamSelections).every(([candidateKey, values]) =>
+            !values.size || values.has(site[candidateKey])
+          )
+        );
+        // Keep the validated cascade shape while caching its result.
+        // const availableValues = uniqueValues(key, candidateSites)
+        availableValues = uniqueValues(key, candidateSites);
+        state.filterOptionsCache.set(cacheKey, availableValues);
+      }
       const nextValues = new Set([...selected].filter(value => availableValues.includes(value)));
-      const fragment = document.createDocumentFragment();
-      if (!select.multiple) {
-        const allOption = document.createElement('option');
-        allOption.value = '';
-        allOption.textContent = 'ทั้งหมด';
-        fragment.appendChild(allOption);
+      const optionSignature = `${select.multiple ? 'm' : 's'}:${(select.multiple ? availableValues : ['', ...availableValues]).join('\u0001')}`;
+      const currentSignature = `${select.multiple ? 'm' : 's'}:${[...select.options].map(option => option.value).join('\u0001')}`;
+      if (optionSignature !== currentSignature) {
+        const fragment = document.createDocumentFragment();
+        if (!select.multiple) {
+          const allOption = document.createElement('option');
+          allOption.value = '';
+          allOption.textContent = 'ทั้งหมด';
+          fragment.appendChild(allOption);
+        }
+        for (const value of availableValues) {
+          const option = document.createElement('option');
+          option.value = value;
+          option.textContent = value;
+          fragment.appendChild(option);
+        }
+        select.replaceChildren(fragment);
       }
-      for (const value of availableValues) {
-        const option = document.createElement('option');
-        option.value = value;
-        option.textContent = value;
-        option.selected = nextValues.has(value);
-        fragment.appendChild(option);
-      }
-      select.replaceChildren(fragment);
+      [...select.options].forEach(option => { option.selected = nextValues.has(option.value); });
       upstreamSelections[key] = nextValues;
     }
     renderAreaDropdown();
+    recordPerfPhase('populateFilters', startedAt);
   }
 
   function applyFilters(autoFit = false) {
@@ -1959,12 +1998,14 @@
   function scheduleFilteredMapFocus() {
     if (mapAutoFocusFrame) window.cancelAnimationFrame(mapAutoFocusFrame);
     mapAutoFocusFrame = window.requestAnimationFrame(() => {
+      const startedAt = performance.now();
       mapAutoFocusFrame = 0;
       if (state.viewMode === 'overview') {
         const overviewBounds = state.filtered.length
           ? L.latLngBounds(state.filtered.map(site => [site.latitude, site.longitude]))
           : THAILAND_BOUNDS;
         map.flyToBounds(overviewBounds, { padding: [64, 64], maxZoom: 8, duration: .4 });
+        recordPerfPhase('autoFit', startedAt, { viewMode: 'overview', sites: state.filtered.length });
         return;
       }
       if (state.filtered.length === 1) {
@@ -1973,6 +2014,7 @@
       } else if (state.filtered.length > 1) {
         fitAll();
       }
+      recordPerfPhase('autoFit', startedAt, { viewMode: state.viewMode, sites: state.filtered.length });
     });
   }
 
@@ -2142,6 +2184,8 @@
     siteLayer.clearLayers();
     overviewHexLayer.clearLayers();
     Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
+    window.clearTimeout(filterRenderTimer);
+    filterRenderTimer = 0;
   }
 
   function profileScopeKey(profile) {
@@ -2162,6 +2206,11 @@
         try {
           await client.auth.signOut();
         } finally {
+          clearLoadedSiteState();
+          state.notifications = [];
+          window.clearInterval(notificationTimer);
+          renderCommentNotifications();
+          updateMetrics();
           clearUiStorage('profile_access_denied');
           state.user = null;
           updateAccountUi();
@@ -2232,6 +2281,7 @@
   }
 
   function setViewMode(mode, persist = true) {
+    const startedAt = performance.now();
     const nextMode = ['overview', 'sites', 'density'].includes(mode) ? mode : 'overview';
     state.viewMode = nextMode;
     state.cluster = nextMode === 'sites';
@@ -2247,6 +2297,7 @@
     renderMap();
     renderLegend();
     if (nextMode === 'overview') map.flyToBounds(THAILAND_BOUNDS, { padding: [42, 42], maxZoom: 6, duration: .45 });
+    recordPerfPhase('setViewMode', startedAt, { viewMode: nextMode });
   }
 
   elements.opexReportBtn.addEventListener('click', () => {
