@@ -312,8 +312,25 @@
     if (detail) elements.loadingDetail.textContent = detail;
   }
 
-  function openModal(title, subtitle, content, closeable = true) {
+  function beforeUnloadGuard(event) {
+    if (!modalDirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  function markModalDirty() {
+    if (modalDirty) return;
+    modalDirty = true;
+    window.addEventListener('beforeunload', beforeUnloadGuard);
+  }
+
+  function markModalClean() {
     modalDirty = false;
+    window.removeEventListener('beforeunload', beforeUnloadGuard);
+  }
+
+  function openModal(title, subtitle, content, closeable = true) {
+    markModalClean();
     elements.modalTitle.textContent = title;
     elements.modalSubtitle.textContent = subtitle || '';
     elements.modalBody.replaceChildren(content);
@@ -324,7 +341,7 @@
   function closeModal(force = false) {
     if (!force && elements.modalClose.hidden) return;
     if (!force && modalDirty && !window.confirm('ยังไม่ได้บันทึก หากออกตอนนี้ การแก้ไขจะหาย')) return;
-    modalDirty = false;
+    markModalClean();
     elements.modalBackdrop.hidden = true;
     elements.modalBody.replaceChildren();
   }
@@ -1639,7 +1656,7 @@
         button.disabled = false;
       }
     });
-    content.addEventListener('input', () => { modalDirty = true; });
+    content.addEventListener('input', markModalDirty);
     openModal(`แก้ไข ${site.siteCode}`, 'ผู้ใช้ที่มีสิทธิ์อัปเดต MOD 2', content, true);
   }
 
@@ -2052,8 +2069,10 @@
   }
 
   async function applySession(session, { showGate = true, reloadData = false } = {}) {
+    const previousUser = state.user;
     state.user = session?.user || null;
     state.profile = null;
+    if (previousUser && !state.user) clearUiStorage('session_revoked');
     if (state.user) {
       try {
         state.profile = await loadProfile(state.user);

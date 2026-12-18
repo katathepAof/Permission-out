@@ -1506,9 +1506,11 @@
   }
 
   async function applySession(session, { showGate = true } = {}) {
+    const previousUser = currentUser;
     currentUser = session?.user || null;
     currentProfile = null;
     currentProjectId = null;
+    if (previousUser && !currentUser) clearUiStorage('session_revoked');
     if (currentUser) {
       try {
         await loadCurrentProfile(currentUser);
