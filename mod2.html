@@ -167,6 +167,7 @@
             <span class="map-context-status" id="mapContextStatus" aria-live="polite" hidden></span>
             <span class="map-site-search-count" id="mapSearchCount" aria-live="polite">—</span>
             <button type="button" id="clearMapSearch" aria-label="ล้างคำค้นหาบนแผนที่">×</button>
+            <ul id="mapSearchSuggestions" class="map-search-suggestions" role="listbox" aria-label="คำแนะนำการค้นหา" hidden></ul>
           </div>
           <div class="map-actions">
             <div class="map-mode-switch" role="group" aria-label="รูปแบบการแสดงข้อมูล">
@@ -190,7 +191,7 @@
                   <strong>รายงาน OPEX</strong><small>ดูค่าใช้จ่ายรายเดือนและรายปี</small>
                 </button>
                 <button type="button" id="exportBtn">
-                  <strong>Export CSV</strong><small>ส่งออกข้อมูลตามตัวกรองปัจจุบัน</small>
+                  <strong>Export CSV</strong><small>ส่งออกเฉพาะรายการที่ตรงกับตัวกรองปัจจุบัน</small>
                 </button>
               </div>
             </div>

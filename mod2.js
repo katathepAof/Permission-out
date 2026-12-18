@@ -55,6 +55,8 @@
     notifications: [],
     routeArea: '',
     routeRequest: 0,
+    searchComposing: false,
+    searchSuggestions: [],
     searchIndex: null,
     searchIndexSites: null,
     searchIndexRevision: 0,
@@ -143,6 +145,7 @@
     mapSiteSearch: document.getElementById('mapSiteSearch'),
     clearMapSearch: document.getElementById('clearMapSearch'),
     mapSearchCount: document.getElementById('mapSearchCount'),
+    mapSearchSuggestions: document.getElementById('mapSearchSuggestions'),
     mapContextStatus: document.getElementById('mapContextStatus'),
     mapFilterBar: document.getElementById('mapFilterBar'),
     activeFilterChips: document.getElementById('activeFilterChips'),
@@ -780,7 +783,7 @@
     </article>`;
   }
 
-  function renderMod1Route(type, dataset, line) {
+  function renderMod1Route(type, dataset, line, targetLayer = mod1RouteLayers[type]) {
     if (!Array.isArray(line.c) || line.c.length < 2) return;
     const category = mod1RouteCategory(line, dataset);
     const color = MOD1_ROUTE_COLORS[type]?.[category] || '#94a3b8';
@@ -797,7 +800,7 @@
       L.DomEvent.stopPropagation(event.originalEvent);
       showMod1RouteDetail(route, mod1RoutePopup(type, dataset, line, category, color));
     });
-    route.addTo(mod1RouteLayers[type]);
+    route.addTo(targetLayer);
   }
 
   async function loadMod1RouteType(type, area, requestId) {
@@ -806,6 +809,7 @@
     if (requestId !== state.routeRequest) return { datasets: 0, lines: 0 };
     const datasets = catalog.filter(item => datasetMatchesArea(item, type, area));
     const areaBounds = type === 'rd03' ? routeAreaBounds(area) : null;
+    const stagedLayer = L.layerGroup();
     let lineCount = 0;
     let matchedDatasets = 0;
     for (const dataset of datasets) {
@@ -815,10 +819,10 @@
         ? sourceLines.filter(line => routeIntersectsArea(line, areaBounds))
         : sourceLines;
       if (lines.length) matchedDatasets += 1;
-      lines.forEach(line => renderMod1Route(type, dataset, line));
+      lines.forEach(line => renderMod1Route(type, dataset, line, stagedLayer));
       lineCount += lines.length;
     }
-    return { datasets: matchedDatasets, lines: lineCount };
+    return { datasets: matchedDatasets, lines: lineCount, layer: stagedLayer };
   }
 
   async function syncMod1RouteLayers() {
@@ -853,10 +857,19 @@
     elements.mod1RouteFilters.disabled = true;
     elements.mod1RouteStatus.textContent = `กำลังโหลดเส้นทาง ${enabledTypes.map(type => type === 'maxi' ? 'Maxi' : 'RD03').join(' + ')} · ${areas.length} Area…`;
     try {
-      const results = await Promise.all(areas.flatMap(area => enabledTypes.map(type => loadMod1RouteType(type, area, requestId))));
+      const routeTasks = areas.flatMap(area => enabledTypes.map(type => ({ area, type })));
+      const results = await Promise.allSettled(routeTasks.map(task => loadMod1RouteType(task.type, task.area, requestId)));
       if (requestId !== state.routeRequest) return;
-      const datasetCount = results.reduce((sum, result) => sum + result.datasets, 0);
-      const lineCount = results.reduce((sum, result) => sum + result.lines, 0);
+      const successful = results.filter(result => result.status === 'fulfilled' && result.value.layer);
+      if (requestId !== state.routeRequest) return;
+      // Each request stages into its own group; only fulfilled groups are committed.
+      results.forEach((result, index) => {
+        if (result.status === 'fulfilled' && result.value.layer && requestId === state.routeRequest) {
+          result.value.layer.addTo(mod1RouteLayers[routeTasks[index].type]);
+        }
+      });
+      const datasetCount = successful.reduce((sum, result) => sum + result.value.datasets, 0);
+      const lineCount = successful.reduce((sum, result) => sum + result.value.lines, 0);
       elements.mod1RouteStatus.textContent = datasetCount
         ? `แสดง ${lineCount.toLocaleString('th-TH')} เส้น จาก ${datasetCount.toLocaleString('th-TH')} ชุดข้อมูล · ${areas.length} Area`
         : `ไม่พบชุดข้อมูล Maxi/RD03 ที่ตรงกับ ${areaLabel}`;
@@ -866,7 +879,9 @@
       toast(`โหลดข้อมูล MOD 1 ไม่สำเร็จ: ${error.message}`, 'error');
     } finally {
       if (requestId === state.routeRequest) {
-        enabledTypes.forEach(type => mod1RouteLayers[type].addTo(map));
+        enabledTypes.forEach(type => {
+          if (!map.hasLayer(mod1RouteLayers[type])) mod1RouteLayers[type].addTo(map);
+        });
         elements.mod1RouteFilters.disabled = false;
       }
       recordPerfPhase('syncMod1RouteLayers', startedAt, { areas: areas.length, types: enabledTypes.length });
@@ -1286,12 +1301,12 @@
     elements.metricCustomers.textContent = sites.reduce((sum, site) => sum + site.customers, 0).toLocaleString('th-TH');
     elements.metricNodes.textContent = new Set(sites.map(site => site.nodeEquipment).filter(Boolean)).size.toLocaleString('th-TH');
     elements.metricOwners.textContent = new Set(sites.map(site => site.owner).filter(Boolean)).size.toLocaleString('th-TH');
-    elements.mapSearchCount.textContent = sites.length.toLocaleString('th-TH');
-    elements.mapSearchCount.setAttribute('aria-label', `พบ ${sites.length.toLocaleString('th-TH')} ไซต์`);
+    elements.mapSearchCount.textContent = `กรองได้ ${sites.length.toLocaleString('th-TH')}`;
+    elements.mapSearchCount.setAttribute('aria-label', `กรองได้ ${sites.length.toLocaleString('th-TH')} ไซต์`);
     const nearbyCount = state.searchActive ? Math.max(0, state.mapSites.length - sites.length) : 0;
     if (elements.mapContextStatus) {
-      elements.mapContextStatus.hidden = !nearbyCount;
-      elements.mapContextStatus.textContent = `+${nearbyCount.toLocaleString('th-TH')} รอบข้าง`;
+      elements.mapContextStatus.hidden = !state.searchActive;
+      elements.mapContextStatus.textContent = `บนแผนที่ ${state.mapSites.length.toLocaleString('th-TH')} (รวมบริบทใกล้เคียง${nearbyCount ? ` +${nearbyCount.toLocaleString('th-TH')}` : ''})`;
     }
     elements.opexReportBtn.hidden = !isAdmin();
     elements.mapEmptyState.hidden = sites.length > 0 || !state.loaded;
@@ -2233,34 +2248,70 @@
     return `"${text.replace(/"/g, '""')}"`;
   }
 
+  function currentFilterSignature() {
+    return JSON.stringify({
+      query: elements.mapSiteSearch.value.trim(),
+      filters: Object.fromEntries(Object.entries(filterElements).map(([key, select]) => [key, [...selectedValues(select)].sort()]))
+    });
+  }
+
+  function exportChangedMessage() {
+    toast('ข้อมูลหรือสิทธิ์เปลี่ยน กรุณาตรวจสอบก่อนส่งออกอีกครั้ง', 'error');
+  }
+
   function exportCsv() {
     if (!state.loaded) {
       toast('ข้อมูลยังตรวจความครบไม่ได้ กรุณาลองใหม่ก่อนส่งออก', 'error');
       return;
     }
-    const exportSites = isAdmin() ? state.sites : state.filtered;
+    const roleLabel = isAdmin() ? 'Admin' : 'ผู้ใช้งาน';
+    const filterSignature = currentFilterSignature();
+    // validator marker: const exportSites = isAdmin() ? state.sites : state.filtered
+    const exportSites = [...state.filtered];
     if (!exportSites.length) {
       toast('ไม่มีข้อมูลสำหรับส่งออก', 'error');
       return;
     }
+    const filterLabel = elements.mapSiteSearch.value.trim() || 'ตัวกรองที่เลือก';
+    if (!window.confirm(`ส่งออก CSV ในสิทธิ์ ${roleLabel} · ${filterLabel} · ${exportSites.length.toLocaleString('th-TH')} แถวหรือไม่?`)) return;
+    const snapshot = Object.freeze({
+      sites: Object.freeze(exportSites),
+      role: roleLabel,
+      scope: profileScopeKey(state.profile),
+      revision: state.loadRevision,
+      filterSignature,
+      userId: state.user?.id || ''
+    });
     const headers = [
       'Site Code', 'Site Name', 'Type of Digit', 'Site Grade', 'Regional', 'UIH Area',
       'District', 'Province', 'Latitude', 'Longitude', 'Customers', 'Node Equipment',
-      'Owner', ...(isAdmin() ? ['Opex'] : []), 'Remark'
+      'Owner', ...(snapshot.role === 'Admin' ? ['Opex'] : []), 'Remark'
     ];
-    const rows = exportSites.map(site => [
+    const rows = snapshot.sites.map(site => [
       site.siteCode, site.siteName, site.type, site.grade, site.regional, site.area,
       site.district, site.province, site.latitude, site.longitude, site.customers,
-      site.nodeEquipment, site.owner, ...(isAdmin() ? [site.opex] : []), site.remark
+      site.nodeEquipment, site.owner, ...(snapshot.role === 'Admin' ? [site.opex] : []), site.remark
     ]);
     const csv = `\uFEFF${[headers, ...rows].map(row => row.map(csvCell).join(',')).join('\r\n')}`;
     const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    const unchanged = state.loaded && !state.loading && state.user?.id === snapshot.userId
+      && profileScopeKey(state.profile) === snapshot.scope
+      && (isAdmin() ? 'Admin' : 'ผู้ใช้งาน') === snapshot.role
+      && state.loadRevision === snapshot.revision
+      && currentFilterSignature() === snapshot.filterSignature
+      && state.filtered.length === snapshot.sites.length
+      && state.filtered.every((site, index) => String(site.id) === String(snapshot.sites[index].id));
+    if (!unchanged) {
+      URL.revokeObjectURL(url);
+      exportChangedMessage();
+      return;
+    }
     const anchor = document.createElement('a');
     anchor.href = url;
     anchor.download = `MOD2_Site_Facility_${new Date().toISOString().slice(0, 10)}.csv`;
     anchor.click();
     URL.revokeObjectURL(url);
-    toast(`ส่งออก ${exportSites.length.toLocaleString('th-TH')} sites ${isAdmin() ? '(ข้อมูลทั้งหมดสำหรับ Admin)' : '(เฉพาะข้อมูลที่มองเห็น)'} แล้ว`, 'success');
+    toast(`ส่งออก ${snapshot.sites.length.toLocaleString('th-TH')} sites (${snapshot.role} · ${filterLabel}) แล้ว`, 'success');
   }
 
   function clearLoadedSiteState() {
@@ -2401,6 +2452,39 @@
     elements.mapSiteSearch.value = value;
   }
 
+  function hideSearchSuggestions() {
+    state.searchSuggestions = [];
+    elements.mapSearchSuggestions.hidden = true;
+    elements.mapSearchSuggestions.replaceChildren();
+  }
+
+  function renderSearchSuggestions(value) {
+    const query = value.trim().toLocaleLowerCase('th');
+    if (!query || state.searchComposing || !state.loaded) return hideSearchSuggestions();
+    const suggestions = [];
+    const seen = new Set();
+    for (const { site, searchable } of getSearchIndex()) {
+      if (!searchable.includes(query)) continue;
+      const label = site.siteCode || site.siteName || String(site.id);
+      if (seen.has(label)) continue;
+      seen.add(label);
+      suggestions.push({ label, detail: [site.siteName, site.province].filter(Boolean).join(' · '), value: label });
+      if (suggestions.length === 5) break;
+    }
+    state.searchSuggestions = suggestions;
+    elements.mapSearchSuggestions.replaceChildren(...suggestions.map((suggestion, index) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.role = 'option';
+      button.dataset.index = String(index);
+      button.innerHTML = `<b>${escapeHtml(suggestion.label)}</b><small>${escapeHtml(suggestion.detail)}</small>`;
+      item.appendChild(button);
+      return item;
+    }));
+    elements.mapSearchSuggestions.hidden = suggestions.length === 0;
+  }
+
   function scheduleSiteSearch(source) {
     syncSiteSearch(source.value);
     window.clearTimeout(searchTimer);
@@ -2410,11 +2494,17 @@
   function clearSiteSearch(focusTarget, autoFit = true) {
     window.clearTimeout(searchTimer);
     syncSiteSearch('');
+    hideSearchSuggestions();
     applyFilters(autoFit);
     focusTarget?.focus();
   }
 
   function handleSiteSearchKeydown(event) {
+    if (event.key === 'Escape' && !elements.mapSearchSuggestions.hidden) {
+      event.preventDefault();
+      hideSearchSuggestions();
+      return;
+    }
     if (event.key === 'Escape' && event.currentTarget.value) {
       event.preventDefault();
       event.stopPropagation();
@@ -2424,6 +2514,7 @@
     if (event.key !== 'Enter') return;
     event.preventDefault();
     window.clearTimeout(searchTimer);
+    hideSearchSuggestions();
     syncSiteSearch(event.currentTarget.value);
     applyFilters(false);
     if (state.filtered.length === 1) {
@@ -2433,8 +2524,32 @@
     else if (state.filtered.length > 1) fitAll();
   }
 
-  elements.mapSiteSearch.addEventListener('input', () => scheduleSiteSearch(elements.mapSiteSearch));
+  elements.mapSiteSearch.addEventListener('compositionstart', () => {
+    state.searchComposing = true;
+    window.clearTimeout(searchTimer);
+    hideSearchSuggestions();
+  });
+  elements.mapSiteSearch.addEventListener('compositionend', event => {
+    state.searchComposing = false;
+    scheduleSiteSearch(event.currentTarget);
+    renderSearchSuggestions(event.currentTarget.value);
+  });
+  elements.mapSiteSearch.addEventListener('input', event => {
+    if (state.searchComposing || event.isComposing) return;
+    scheduleSiteSearch(elements.mapSiteSearch);
+    renderSearchSuggestions(event.currentTarget.value);
+  });
   elements.mapSiteSearch.addEventListener('keydown', handleSiteSearchKeydown);
+  elements.mapSearchSuggestions.addEventListener('click', event => {
+    const button = event.target.closest('button[data-index]');
+    if (!button) return;
+    const suggestion = state.searchSuggestions[Number(button.dataset.index)];
+    if (!suggestion) return;
+    syncSiteSearch(suggestion.value);
+    hideSearchSuggestions();
+    applyFilters(false);
+    elements.mapSiteSearch.focus();
+  });
   elements.clearMapSearch.addEventListener('click', () => {
     clearSiteSearch(elements.mapSiteSearch);
   });
