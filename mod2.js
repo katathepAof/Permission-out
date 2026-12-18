@@ -17,6 +17,7 @@
   const MAP_FOCUS_KEY = 'permission-out.mod2.mapFocus';
   const PROJECTS_KEY = 'permission-out.projects.v2';
   let modalDirty = false;
+  let filterRenderTimer = 0;
 
   function clearUiStorage(reason) {
     invalidateSearchIndex();
@@ -1040,6 +1041,8 @@
   }
 
   function applyFilters(autoFit = false) {
+    const startedAt = performance.now();
+    const perf = { startedAt };
     closeMod1RouteDetail();
     closeSiteDetail();
     const query = elements.mapSiteSearch.value.trim().toLocaleLowerCase('th');
@@ -1064,11 +1067,31 @@
     }
     state.filtered = filtered;
     state.searchActive = Boolean(query);
+    perf.filter = performance.now() - startedAt;
+    const searchContextStartedAt = performance.now();
     state.mapSites = state.searchActive ? buildSearchContext(filterScope, state.filtered) : state.filtered;
+    perf.buildSearchContext = performance.now() - searchContextStartedAt;
+    const metricsStartedAt = performance.now();
     updateMetrics();
+    perf.updateMetrics = performance.now() - metricsStartedAt;
+    const activeFiltersStartedAt = performance.now();
     updateActiveFilters(query, selections);
-    renderMap();
+    perf.updateActiveFilters = performance.now() - activeFiltersStartedAt;
+    const legendStartedAt = performance.now();
     renderLegend();
+    perf.renderLegend = performance.now() - legendStartedAt;
+    perf.applyFilters = performance.now() - startedAt;
+    window.__mod2Perf = window.__mod2Perf || { filters: [] };
+    window.__mod2Perf.filters.push(perf);
+    if (window.__mod2Perf.filters.length > 20) window.__mod2Perf.filters.shift();
+    console.debug('[mod2] applyFilters breakdown', perf);
+    window.clearTimeout(filterRenderTimer);
+    filterRenderTimer = window.setTimeout(() => {
+      const renderStartedAt = performance.now();
+      renderMap();
+      perf.renderMapSchedule = performance.now() - renderStartedAt;
+      perf.renderMap = 'scheduled';
+    }, 32);
     if (autoFit && state.filtered.length) scheduleFilteredMapFocus();
   }
 
@@ -1818,7 +1841,14 @@
     window.cancelAnimationFrame(mapRenderFrame);
     mapCard?.classList.add('is-rendering');
     mapRenderFrame = window.requestAnimationFrame(() => {
+      const startedAt = performance.now();
       renderMapNow();
+      const duration = performance.now() - startedAt;
+      window.__mod2Perf = window.__mod2Perf || { filters: [], renders: [] };
+      window.__mod2Perf.renders = window.__mod2Perf.renders || [];
+      window.__mod2Perf.renders.push({ duration, viewMode: state.viewMode, sites: state.mapSites.length });
+      if (window.__mod2Perf.renders.length > 20) window.__mod2Perf.renders.shift();
+      console.debug('[mod2] renderMap breakdown', { duration, sites: state.mapSites.length });
       window.requestAnimationFrame(() => mapCard?.classList.remove('is-rendering'));
     });
   }
@@ -2099,8 +2129,28 @@
     toast(`ส่งออก ${exportSites.length.toLocaleString('th-TH')} sites ${isAdmin() ? '(ข้อมูลทั้งหมดสำหรับ Admin)' : '(เฉพาะข้อมูลที่มองเห็น)'} แล้ว`, 'success');
   }
 
+  function clearLoadedSiteState() {
+    state.sites = [];
+    state.filtered = [];
+    state.mapSites = [];
+    state.searchActive = false;
+    state.loaded = false;
+    invalidateSearchIndex();
+    closeMod1RouteDetail();
+    closeSiteDetail();
+    map.closePopup();
+    siteLayer.clearLayers();
+    overviewHexLayer.clearLayers();
+    Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
+  }
+
+  function profileScopeKey(profile) {
+    return JSON.stringify({ role: profile?.role || 'user', permissions: profile?.permissions || null });
+  }
+
   async function applySession(session, { showGate = true, reloadData = false } = {}) {
     const previousUser = state.user;
+    const previousProfileScope = profileScopeKey(state.profile);
     state.user = session?.user || null;
     state.profile = null;
     invalidateSearchIndex();
@@ -2120,18 +2170,14 @@
         return false;
       }
     }
+    const identityChanged = previousUser?.id !== state.user?.id;
+    const profileScopeChanged = previousProfileScope !== profileScopeKey(state.profile);
+    if (identityChanged || profileScopeChanged) clearLoadedSiteState();
     updateAccountUi();
     if (!state.user) {
-      state.sites = [];
-      invalidateSearchIndex();
-      state.filtered = [];
-      state.loaded = false;
+      clearLoadedSiteState();
       state.notifications = [];
       window.clearInterval(notificationTimer);
-      closeMod1RouteDetail();
-      closeSiteDetail();
-      siteLayer.clearLayers();
-      Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
       renderCommentNotifications();
       updateMetrics();
       setHealth('รอเข้าสู่ระบบ');
