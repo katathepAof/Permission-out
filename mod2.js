@@ -62,6 +62,10 @@
     commentLastSeenAt: localStorage.getItem(COMMENT_NOTIFICATIONS_KEY) || ''
   };
 
+  function loadRequestId() {
+    return ++state.loadRevision;
+  }
+
   const GRADE_COLORS = {
     DC: '#7c3aed',
     EMX: '#4f46e5',
@@ -940,7 +944,7 @@
     state.loading = true;
     const requestId = loadRequestId();
     state.loadRequestId = requestId;
-    const revision = ++state.loadRevision;
+    const revision = requestId;
     const trusted = { requestId, revision, accountId: state.user.id, scope: profileScopeKey(state.profile), authEpoch: state.user.id };
     state.loaded = false;
     state.filtered = [];
