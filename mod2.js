@@ -1735,6 +1735,7 @@
         updatedSite.sourceProperties = { ...site.sourceProperties, ...updatedSite.sourceProperties };
         Object.assign(site, updatedSite);
         invalidateSearchIndex();
+        populateFilters();
         closeModal(true);
         applyFilters(false);
         await loadCommentNotifications({ silent: true }).catch(() => {});
