@@ -2866,16 +2866,16 @@ function lineInfoPopup(routeLabel, line, lengthMeters) {
   const sourceText = line.diameterSource === 'table' ? ' <span style="color:#0e7c5a;font-weight:600;">(จากตารางอ้างอิง)</span>'
                     : line.diameterSource === 'file' ? ' <span style="color:#7a8499;">(จากไฟล์ KML)</span>' : '';
   let extra = '';
-  if (line.cableType) extra += `<br>cable_type: ${line.cableType}`;
+  if (line.cableType) extra += `<br>cable_type: ${xmlEscape(line.cableType)}`;
   const typeVal = line.rawType || line.type;
-  if (typeVal) extra += `<br>Type: ${typeVal}${line.core !== null && line.core !== undefined ? ' / ' + line.core + ' core' : ''}`;
+  if (typeVal) extra += `<br>Type: ${xmlEscape(typeVal)}${line.core !== null && line.core !== undefined ? ' / ' + xmlEscape(line.core) + ' core' : ''}`;
   if (isMaxiSourceLine(line) || line.cableStatus) extra += `<br>Status จากไฟล์: <b style="color:var(--navy-800);">${xmlEscape(getSegCableStatus(line))}</b>`;
   const sourceMetadata = line.sourceMetadata || {};
   if (sourceMetadata.measured) extra += `<br>Measured: ${xmlEscape(sourceMetadata.measured)}`;
   if (sourceMetadata.calculated) extra += `<br>Calculated: ${xmlEscape(sourceMetadata.calculated)}`;
   // ตัวช่วยวินิจฉัย: ถ้าไม่พบทั้ง cable_type และ Type ให้แสดงรายชื่อฟิลด์ที่มีจริงในไฟล์
   if (!line.cableType && !typeVal && line.extKeys) {
-    extra += `<br><span style="color:#b8860b;font-size:.82em;">ไม่พบ cable_type/Type — ฟิลด์ที่มีในไฟล์: ${line.extKeys}</span>`;
+    extra += `<br><span style="color:#b8860b;font-size:.82em;">ไม่พบ cable_type/Type — ฟิลด์ที่มีในไฟล์: ${xmlEscape(line.extKeys)}</span>`;
   }
   let coordText = '';
   if (line.coords && line.coords.length >= 1) {
@@ -2883,7 +2883,7 @@ function lineInfoPopup(routeLabel, line, lengthMeters) {
     const endCoord = fmtCoord(line.coords[line.coords.length - 1]);
     coordText = `<br>พิกัดต้นทาง: ${startCoord}<br>พิกัดปลายทาง: ${endCoord}`;
   }
-  return `${tag ? `<div style="font-size:1.08em;font-weight:800;color:var(--navy-800);margin-bottom:6px;">RD03 tag: ${xmlEscape(tag)}</div>` : ''}<b>เส้นทาง ${routeLabel}</b>${code ? `<br>${tag ? 'รหัสหลัก' : 'รหัส'}: <b>${xmlEscape(code)}</b>` : ''}<br>ชื่อ: ${xmlEscape(name)}${extra}<br>Diameter: ${diamText}${sourceText}<br>ระยะทาง: ${km} กม.${coordText}`;
+  return `${tag ? `<div style="font-size:1.08em;font-weight:800;color:var(--navy-800);margin-bottom:6px;">RD03 tag: ${xmlEscape(tag)}</div>` : ''}<b>เส้นทาง ${xmlEscape(routeLabel)}</b>${code ? `<br>${tag ? 'รหัสหลัก' : 'รหัส'}: <b>${xmlEscape(code)}</b>` : ''}<br>ชื่อ: ${xmlEscape(name)}${extra}<br>Diameter: ${xmlEscape(diamText)}${sourceText}<br>ระยะทาง: ${km} กม.${coordText}`;
 }
 
 let previews = { BASE: null, COMPARE: null };

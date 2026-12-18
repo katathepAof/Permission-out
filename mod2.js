@@ -15,6 +15,25 @@
     : null;
   const COMMENT_NOTIFICATIONS_KEY = 'permission-out.mod2.comments.lastSeenAt';
   const MAP_FOCUS_KEY = 'permission-out.mod2.mapFocus';
+  const PROJECTS_KEY = 'permission-out.projects.v2';
+  let modalDirty = false;
+
+  function clearUiStorage(reason) {
+    const cleared = [];
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      try {
+        for (let index = storage.length - 1; index >= 0; index -= 1) {
+          const key = storage.key(index);
+          if (key && (key.startsWith('permission-out.') || key.startsWith('permission-out:')) && key !== PROJECTS_KEY) {
+            storage.removeItem(key);
+            cleared.push(key);
+          }
+        }
+      } catch { /* storage may be unavailable */ }
+    }
+    console.info('[permission-out] cleared UI storage', { reason, cleared, preserved: PROJECTS_KEY });
+    return cleared;
+  }
 
   const state = {
     user: null,
@@ -294,6 +313,7 @@
   }
 
   function openModal(title, subtitle, content, closeable = true) {
+    modalDirty = false;
     elements.modalTitle.textContent = title;
     elements.modalSubtitle.textContent = subtitle || '';
     elements.modalBody.replaceChildren(content);
@@ -303,6 +323,8 @@
 
   function closeModal(force = false) {
     if (!force && elements.modalClose.hidden) return;
+    if (!force && modalDirty && !window.confirm('ยังไม่ได้บันทึก หากออกตอนนี้ การแก้ไขจะหาย')) return;
+    modalDirty = false;
     elements.modalBackdrop.hidden = true;
     elements.modalBody.replaceChildren();
   }
@@ -444,8 +466,13 @@
     signout.type = 'button';
     signout.textContent = 'ออกจากระบบ';
     signout.addEventListener('click', async () => {
-      await client.auth.signOut();
-      closeModal(true);
+      try {
+        await client.auth.signOut();
+      } finally {
+        clearUiStorage('sign_out');
+        closeModal(true);
+        showAuth();
+      }
     });
     actions.appendChild(signout);
     content.append(summary, mod1, actions);
@@ -471,6 +498,8 @@
     if (!response.ok) {
       const error = new Error(payload.error?.message || `HTTP ${response.status}`);
       error.status = response.status;
+      error.code = payload.error?.code;
+      if (response.status === 401 || ['account_inactive', 'permission_denied'].includes(error.code)) clearUiStorage(error.code || `http_${response.status}`);
       throw error;
     }
     return payload;
@@ -875,9 +904,13 @@
     } catch (error) {
       setHealth('โหลดไม่สำเร็จ', 'error');
       elements.loadingDetail.textContent = error.message;
-      if (error.status === 401) {
-        await client.auth.signOut({ scope: 'local' });
-        showAuth('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+      if (error.status === 401 || error.code === 'account_inactive' || error.code === 'permission_denied') {
+        clearUiStorage(error.status === 401 ? 'session_expired' : error.code);
+        try {
+          await client.auth.signOut();
+        } finally {
+          showAuth('เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่');
+        }
       } else {
         toast(`โหลดข้อมูลไม่สำเร็จ: ${error.message}`, 'error');
       }
@@ -1606,6 +1639,7 @@
         button.disabled = false;
       }
     });
+    content.addEventListener('input', () => { modalDirty = true; });
     openModal(`แก้ไข ${site.siteCode}`, 'ผู้ใช้ที่มีสิทธิ์อัปเดต MOD 2', content, true);
   }
 
@@ -2024,10 +2058,14 @@
       try {
         state.profile = await loadProfile(state.user);
       } catch (error) {
-        await client.auth.signOut({ scope: 'local' });
-        state.user = null;
-        updateAccountUi();
-        if (showGate) showAuth(error.message);
+        try {
+          await client.auth.signOut();
+        } finally {
+          clearUiStorage('profile_access_denied');
+          state.user = null;
+          updateAccountUi();
+          if (showGate) showAuth(error.message);
+        }
         return false;
       }
     }
@@ -2227,6 +2265,10 @@
   document.addEventListener('keydown', event => {
     const target = event.target;
     const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable;
+    if (event.key === 'Escape' && !elements.modalBackdrop.hidden) {
+      closeModal();
+      return;
+    }
     if (event.key === 'Escape' && !elements.mod1RouteDetailDrawer?.hidden) {
       closeMod1RouteDetail({ restoreFocus: true });
       return;

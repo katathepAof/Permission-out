@@ -13,6 +13,22 @@
     }
   }) : null;
   const LOCAL_KEY = 'permission-out.projects.v2';
+  function clearUiStorage(reason) {
+    const cleared = [];
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      try {
+        for (let index = storage.length - 1; index >= 0; index -= 1) {
+          const key = storage.key(index);
+          if (key && (key.startsWith('permission-out.') || key.startsWith('permission-out:')) && key !== LOCAL_KEY) {
+            storage.removeItem(key);
+            cleared.push(key);
+          }
+        }
+      } catch { /* storage may be unavailable */ }
+    }
+    console.info('[permission-out] cleared UI storage', { reason, cleared, preserved: LOCAL_KEY });
+    return cleared;
+  }
   const titleInput = document.getElementById('projectTitle');
   const saveState = document.getElementById('saveState');
   const peaDatasetStatus = document.getElementById('peaDatasetStatus');
@@ -188,7 +204,13 @@
   async function authenticatedJson(path, options = {}) {
     const response = await authenticatedFetch(path, options);
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(payload.error?.message || `HTTP ${response.status}`);
+    if (!response.ok) {
+      const error = new Error(payload.error?.message || `HTTP ${response.status}`);
+      error.status = response.status;
+      error.code = payload.error?.code;
+      if (response.status === 401 || ['account_inactive', 'permission_denied'].includes(error.code)) clearUiStorage(error.code || `http_${response.status}`);
+      throw error;
+    }
     return payload;
   }
 
@@ -1171,6 +1193,7 @@
 
   function closeModal(force = false) {
     if (modalLocked && !force) return;
+    if (!force && dirty && !window.confirm('ยังไม่ได้บันทึก หากออกตอนนี้ การแก้ไขจะหาย')) return;
     const returnFocusId = modalRoot.querySelector('[data-return-focus]')?.getAttribute('data-return-focus');
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
@@ -1196,6 +1219,18 @@
 
   function markDirty() {
     dirty = true;
+    window.addEventListener('beforeunload', beforeUnloadGuard);
+  }
+
+  function beforeUnloadGuard(event) {
+    if (!dirty) return;
+    event.preventDefault();
+    event.returnValue = '';
+  }
+
+  function markClean() {
+    dirty = false;
+    window.removeEventListener('beforeunload', beforeUnloadGuard);
   }
 
   function numeric(id, fallback = 0) {
@@ -1344,7 +1379,7 @@
         writeLocalProjects(items.slice(0, 20));
         currentProjectId = id;
       }
-      dirty = false;
+      markClean();
       setSaveState('บันทึกแล้ว', 'saved');
       if (!silent) toast(cloudEnabled && currentUser ? 'บันทึกขึ้น Cloud แล้ว' : 'บันทึกในอุปกรณ์แล้ว', 'success');
     } catch (error) {
@@ -1378,7 +1413,7 @@
       restoreSnapshot(project.snapshot);
       if (titleInput) titleInput.value = project.name;
       currentProjectId = project.id;
-      dirty = false; setSaveState('บันทึกแล้ว', 'saved'); closeModal();
+      markClean(); setSaveState('บันทึกแล้ว', 'saved'); closeModal();
       toast('เปิดโครงการแล้ว', 'success');
     } catch (error) { toast(`เปิดโครงการไม่สำเร็จ: ${error.message}`, 'error'); }
   }
@@ -1478,12 +1513,16 @@
       try {
         await loadCurrentProfile(currentUser);
       } catch (error) {
-        await client.auth.signOut({ scope: 'local' });
-        currentUser = null;
-        currentProfile = null;
-        updateAccountUI();
-        setSaveState('ไม่สามารถเข้าสู่ระบบได้', 'dirty');
-        if (showGate) showAuth(error.message);
+        try {
+          await client.auth.signOut();
+        } finally {
+          clearUiStorage('profile_access_denied');
+          currentUser = null;
+          currentProfile = null;
+          updateAccountUI();
+          setSaveState('ไม่สามารถเข้าสู่ระบบได้', 'dirty');
+          if (showGate) showAuth(error.message);
+        }
         return false;
       }
     }
@@ -1565,10 +1604,14 @@
     }
     const signout = document.createElement('button'); signout.className = 'danger-btn'; signout.textContent = 'ออกจากระบบ';
     signout.addEventListener('click', async () => {
-      await client.auth.signOut();
-      closeModal(true);
-      toast('ออกจากระบบแล้ว');
-      showAuth();
+      try {
+        await client.auth.signOut();
+      } finally {
+        clearUiStorage('sign_out');
+        closeModal(true);
+        toast('ออกจากระบบแล้ว');
+        showAuth();
+      }
     });
     actions.appendChild(signout);
     content.append(avatar, name, info, actions);
@@ -1588,7 +1631,7 @@
 
   function newProject() {
     if (dirty && !confirm('มีการเปลี่ยนแปลงที่ยังไม่บันทึก ต้องการเริ่มงานใหม่หรือไม่?')) return;
-    clearAll(); currentProjectId = null; dirty = false;
+    clearAll(); currentProjectId = null; markClean();
     if (titleInput) titleInput.value = `MOD 1 ${new Date().toLocaleDateString('th-TH')}`;
     setSaveState('พร้อมใช้งาน'); toast('สร้างพื้นที่งานใหม่แล้ว');
   }

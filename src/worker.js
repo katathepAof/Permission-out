@@ -1160,15 +1160,18 @@ async function createMod2Comment(request, env, siteId) {
 }
 
 async function adminMod2Comment(request, env, commentId, action) {
-  const { supabase } = await requireModuleAccess(request, env, 'mod2', 'update');
+  const { supabase, user, access } = await requireModuleAccess(request, env, 'mod2', 'update');
   const id = cleanMod2CommentId(commentId);
   const existing = await supabase
     .from('mod2_site_comments')
-    .select('id,site_id,body,created_at,updated_at')
+    .select('id,site_id,author_id,body,created_at,updated_at')
     .eq('id', id)
     .maybeSingle();
   if (existing.error) throw existing.error;
   if (!existing.data) throw new HttpError(404, 'ไม่พบความคิดเห็นนี้', 'not_found');
+  if (existing.data.author_id !== user.id && !isManagementRole(access.role)) {
+    throw new HttpError(403, 'ไม่มีสิทธิ์แก้ไขความคิดเห็นนี้', 'permission_denied');
+  }
   await activeMod2Site(supabase, existing.data.site_id);
 
   if (action === 'update') {

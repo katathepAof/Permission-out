@@ -111,3 +111,52 @@ if (protectedUpload.status !== 401 || protectedUploadBody.error?.code !== 'unaut
 }
 
 console.log('Worker runtime tests passed');
+
+const commentId = '1';
+const writes = [];
+const actors = {
+  'non-owner': { id: '00000000-0000-0000-0000-000000000002', role: 'user' },
+  owner: { id: '00000000-0000-0000-0000-000000000001', role: 'user' },
+  admin: { id: '00000000-0000-0000-0000-000000000003', role: 'admin' }
+};
+globalThis.fetch = async (input, init = {}) => {
+  const url = new URL(input);
+  const token = new Headers(init.headers).get('Authorization')?.replace('Bearer ', '') || '';
+  const actor = actors[token] || actors['non-owner'];
+  if (url.pathname === '/auth/v1/user') return Response.json({ id: actor.id, app_metadata: { permission_out_role: actor.role } });
+  if (url.pathname === '/rest/v1/profiles') return Response.json([{
+    id: actor.id, role: actor.role, is_active: true, permissions: { mod2: { view: true, update: true } }
+  }]);
+  if (url.pathname === '/rest/v1/mod2_site_comments') {
+    const missing = url.search.includes('999');
+    if (init.method === 'PATCH' || init.method === 'DELETE') writes.push({ method: init.method, actor: actor.id });
+    if (missing) return Response.json([]);
+    if (init.method === 'PATCH') return Response.json([{ id: commentId, body: 'updated' }]);
+    if (init.method === 'DELETE') return new Response(null, { status: 204 });
+    return Response.json([{ id: 1, site_id: 10, author_id: actors.owner.id, body: 'old' }]);
+  }
+  if (url.pathname === '/rest/v1/mod2_sites') return Response.json([{ id: 10, version_id: 1 }]);
+  if (url.pathname === '/rest/v1/mod2_site_datasets') return Response.json([{ id: 1, active_version_id: 1 }]);
+  throw new Error(`Unexpected Supabase stub request: ${url}`);
+};
+const commentEnv = { ...env, SUPABASE_SERVICE_ROLE_KEY: 'service-role-test' };
+async function commentRequest(token, method, id = commentId) {
+  const response = await worker.fetch(new Request(`https://example.com/api/mod2/comments/${id}`, {
+    method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: method === 'PATCH' ? JSON.stringify({ body: 'updated' }) : undefined
+  }), commentEnv);
+  return response;
+}
+const beforeDeniedWrites = writes.length;
+for (const method of ['PATCH', 'DELETE']) {
+  const response = await commentRequest('non-owner', method);
+  if (response.status !== 403) throw new Error(`Non-owner ${method} was not denied`);
+}
+if (writes.length !== beforeDeniedWrites) throw new Error('Non-owner comment request wrote data');
+for (const token of ['owner', 'admin']) {
+  const response = await commentRequest(token, 'PATCH');
+  if (response.status !== 200) throw new Error(`${token} comment update failed: ${response.status} ${await response.text()}`);
+}
+const missing = await commentRequest('admin', 'PATCH', '999');
+if (missing.status !== 404) throw new Error('Missing comment did not return 404');
+console.log('MOD2 comment ownership tests passed');

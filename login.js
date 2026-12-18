@@ -12,6 +12,25 @@
       }
     })
     : null;
+  const OWNER_KEY = 'permission-out.auth.owner';
+  const PROJECTS_KEY = 'permission-out.projects.v2';
+
+  function clearUiStorage(reason) {
+    const cleared = [];
+    for (const storage of [window.localStorage, window.sessionStorage]) {
+      try {
+        for (let index = storage.length - 1; index >= 0; index -= 1) {
+          const key = storage.key(index);
+          if (key && (key.startsWith('permission-out.') || key.startsWith('permission-out:')) && key !== PROJECTS_KEY) {
+            storage.removeItem(key);
+            cleared.push(key);
+          }
+        }
+      } catch { /* storage may be unavailable */ }
+    }
+    console.info('[permission-out] cleared UI storage', { reason, cleared, preserved: PROJECTS_KEY });
+    return cleared;
+  }
 
   const params = new URLSearchParams(location.search);
   const modules = [
@@ -103,6 +122,7 @@
     const access = await loadAccess(session.user);
     if (!access.active) throw new Error('บัญชีนี้ถูกระงับการใช้งาน');
     if (!access.canView(requestedModule.key)) {
+      clearUiStorage('permission_denied');
       const fallback = modules.find(module => access.canView(module.key));
       if (fallback) {
         elements.error.innerHTML = `บัญชีนี้ไม่มีสิทธิ์เข้า ${requestedModule.label}<br><a href="${fallback.path}">ไปยัง ${fallback.label}</a>`;
@@ -138,12 +158,16 @@
         password: elements.password.value
       });
       if (error) throw error;
+      const previousOwner = window.localStorage.getItem(OWNER_KEY) || window.sessionStorage.getItem(OWNER_KEY);
+      if (previousOwner !== data.session.user.id) clearUiStorage('account_switch');
+      window.localStorage.setItem(OWNER_KEY, data.session.user.id);
       const continued = await continueToWorkspace(data.session);
       if (!continued) {
         elements.submit.disabled = false;
         elements.submit.textContent = 'เข้าสู่ระบบ';
       }
     } catch (error) {
+      clearUiStorage('account_inactive_or_access_denied');
       elements.error.textContent = authErrorMessage(error);
       elements.submit.disabled = false;
       elements.submit.textContent = 'เข้าสู่ระบบ';
