@@ -14,17 +14,7 @@
     : null;
   const OWNER_KEY = 'permission-out.auth.owner';
   const PROJECTS_KEY = 'permission-out.projects.v2';
-  const EPOCH_SIGNAL_KEY = 'permission-out:auth-epoch-signal';
-
-  function broadcastEpochSignal() {
-    const epoch = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
-    try { window.localStorage.setItem(EPOCH_SIGNAL_KEY, epoch); } catch { /* storage may be unavailable */ }
-    if ('BroadcastChannel' in window) {
-      const channel = new BroadcastChannel('permission-out-auth');
-      channel.postMessage({ epoch });
-      channel.close();
-    }
-  }
+  let workspaceNavigationStarted = false;
 
   function clearUiStorage(reason) {
     const cleared = [];
@@ -130,9 +120,21 @@
   }
 
   async function continueToWorkspace(session) {
-    const access = await loadAccess(session.user);
-    if (!access.active) throw new Error('บัญชีนี้ถูกระงับการใช้งาน');
+    if (workspaceNavigationStarted) return true;
+    workspaceNavigationStarted = true;
+    let access;
+    try {
+      access = await loadAccess(session.user);
+    } catch (error) {
+      workspaceNavigationStarted = false;
+      throw error;
+    }
+    if (!access.active) {
+      workspaceNavigationStarted = false;
+      throw new Error('บัญชีนี้ถูกระงับการใช้งาน');
+    }
     if (!access.canView(requestedModule.key)) {
+      workspaceNavigationStarted = false;
       clearUiStorage('permission_denied');
       const fallback = modules.find(module => access.canView(module.key));
       if (fallback) {
@@ -172,7 +174,6 @@
       const previousOwner = window.localStorage.getItem(OWNER_KEY) || window.sessionStorage.getItem(OWNER_KEY);
       if (previousOwner !== data.session.user.id) clearUiStorage('account_switch');
       window.localStorage.setItem(OWNER_KEY, data.session.user.id);
-      broadcastEpochSignal();
       const continued = await continueToWorkspace(data.session);
       if (!continued) {
         elements.submit.disabled = false;

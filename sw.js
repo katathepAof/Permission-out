@@ -1,5 +1,5 @@
-const CACHE = 'permission-out-v141-admin-data-a11y';
-const CORE = ['/', '/mod2/', '/login/', '/production.css?v=20260723-modules', '/production.js?v=20261106-maxi-map-status', '/pea-hierarchy.js?v=20260801-kml-folder-tree', '/admin-users.css?v=20261217-super-user-merge', '/admin-users.js?v=20261217-super-user-merge', '/admin-data.css?v=20261217-admin-data-v2', '/admin-data.js?v=20261217-admin-data-v2', '/ux-refresh.css?v=20260730-multi-report-filter', '/ux-refresh.js?v=20260909-electricity-area-label', '/mod1-dashboard.css?v=20260909-map-legend-spacing', '/app-theme.css?v=20260807-thailand-overview', '/mod2.css?v=20260909-map-detail-drawers', '/mod2.js?v=20260910-remark-notifications-v2', '/app-theme.js?v=20260807-theme-review', '/login.css?v=20260909-mod1-theme', '/login.js?v=20260726-central-login', '/vendor/leaflet.css', '/vendor/leaflet.js', '/vendor/supabase.js', '/manifest.webmanifest', '/logo.svg'];
+const CACHE = 'permission-out-v142-admin-data-a11y';
+const CORE = ['/', '/mod2/', '/login/', '/production.css?v=20260723-modules', '/production.js?v=20261106-maxi-map-status', '/pea-hierarchy.js?v=20260801-kml-folder-tree', '/admin-users.css?v=20261217-super-user-merge', '/admin-users.js?v=20261217-super-user-merge', '/admin-data.css?v=20261217-admin-data-v2', '/admin-data.js?v=20261217-admin-data-v2', '/ux-refresh.css?v=20261106-stack-map-tools', '/ux-refresh.js?v=20261106-electricity-area-menu', '/mod1-dashboard.css?v=20261106-sidebar-toggle', '/app-theme.css?v=20260807-thailand-overview', '/mod2.css?v=20260909-map-detail-drawers', '/mod2.js?v=20260910-remark-notifications-v2', '/app-theme.js?v=20260807-theme-review', '/login.css?v=20260909-mod1-theme', '/login.js?v=20260820-super-user', '/vendor/leaflet.css', '/vendor/leaflet.js', '/vendor/supabase.js', '/manifest.webmanifest', '/logo.svg'];
 
 self.addEventListener('install', event => {
   event.waitUntil(
@@ -21,10 +21,22 @@ self.addEventListener('fetch', event => {
 
   event.respondWith((async () => {
     const cached = await caches.match(event.request);
-    const network = fetch(event.request).then(response => {
-      if (response.ok) caches.open(CACHE).then(cache => cache.put(event.request, response.clone()));
+    const network = fetch(event.request).then(async response => {
+      if (response.ok) {
+        const cache = await caches.open(CACHE);
+        await cache.put(event.request, response.clone());
+      }
       return response;
     }).catch(() => null);
+
+    const isScriptOrStyle = /\.(?:js|css)$/i.test(url.pathname)
+      || event.request.destination === 'script' || event.request.destination === 'style';
+    if (isScriptOrStyle) {
+      const fresh = await network;
+      if (fresh) return fresh;
+      if (cached) return cached;
+      return Response.error();
+    }
 
     if (cached) {
       event.waitUntil(network);

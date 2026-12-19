@@ -447,9 +447,29 @@
     peaManifest = null;
     peaLookupGrid = null;
   }
+  let trustedDataLoadPromise = null;
+  let trustedDataReloadPending = false;
+  function initializeTrustedData(forceReload = false) {
+    if (trustedDataLoadPromise) {
+      if (forceReload) trustedDataReloadPending = true;
+      return trustedDataLoadPromise;
+    }
+    trustedDataLoadPromise = (async () => {
+      do {
+        trustedDataReloadPending = false;
+        await Promise.all([initializePeaLayers(), initializeBaseCatalog(), initializeCompareCatalog(), initializeBillingFormula()]);
+      } while (trustedDataReloadPending && currentUser);
+    })().finally(() => {
+      trustedDataLoadPromise = null;
+    });
+    return trustedDataLoadPromise;
+  }
   window.addEventListener('permissionout:trusted-invalidated', event => {
     workspaceCancelRestore();
     clearTrustedCatalogCaches(event);
+    if (currentUser) initializeTrustedData(true).catch(error => {
+      toast(`โหลดข้อมูล Cloud ใหม่ไม่สำเร็จ: ${error.message}`, 'error');
+    });
   });
   // Keep catalog payload reads bounded so selected files finish without a request storm.
   const CATALOG_FETCH_CONCURRENCY = 3;
@@ -548,6 +568,7 @@
   function toast(message, type = '', actionLabel = '', action = null) {
     const el = document.createElement('div');
     el.className = `app-toast ${type}`.trim();
+    if (type === 'error') el.setAttribute('role', 'alert');
     el.textContent = message;
     if (actionLabel && typeof action === 'function') {
       const button = document.createElement('button');
@@ -556,8 +577,17 @@
       button.addEventListener('click', action, { once: true });
       el.appendChild(button);
     }
+    if (type === 'error') {
+      const close = document.createElement('button');
+      close.type = 'button';
+      close.className = 'app-toast-close';
+      close.setAttribute('aria-label', 'ปิดข้อความผิดพลาด');
+      close.textContent = '×';
+      close.addEventListener('click', () => el.remove(), { once: true });
+      el.appendChild(close);
+    }
     toastStack.appendChild(el);
-    setTimeout(() => el.remove(), 3600);
+    if (type !== 'error') setTimeout(() => el.remove(), 3600);
   }
 
   function setSaveState(text, kind = '') {
@@ -572,6 +602,27 @@
     const chip = element.closest('.dataset-health-chip');
     chip?.classList.toggle('is-ready', state === 'ready');
     chip?.classList.toggle('is-error', state === 'error');
+    chip?.setAttribute('role', 'status');
+    chip?.setAttribute('aria-live', 'polite');
+    chip?.querySelector('.dataset-health-retry')?.remove();
+    if (state === 'error' && chip) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.className = 'dataset-health-retry';
+      retry.textContent = 'ลองใหม่';
+      retry.addEventListener('click', () => {
+        retry.disabled = true;
+        const reload = element === peaDatasetStatus ? initializeBaseCatalog : initializeCompareCatalog;
+        Promise.resolve(reload()).finally(() => { retry.disabled = false; });
+      });
+      chip.appendChild(retry);
+    }
+  }
+
+  function trustedOwnerMatches(owner, reason) {
+    if (window.permissionOutTrusted?.matches(owner)) return true;
+    console.warn('[PermissionOut] trusted ownership rejected:', reason);
+    return false;
   }
 
   function escapeHtml(value) {
@@ -666,7 +717,7 @@
   async function managedCatalog(source, owner = null) {
     try {
       const payload = await authenticatedJson(`/api/data/catalog?source=${encodeURIComponent(source)}`);
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       return Array.isArray(payload.items) ? payload.items : [];
     } catch (_) {
       // Existing immutable Storage manifests remain the safe fallback until the
@@ -697,7 +748,7 @@
     let offset = 0;
     do {
       const payload = await authenticatedJson(`/api/data/datasets/${encodeURIComponent(item.id)}/features?offset=${offset}&limit=500`);
-      if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       lines.push(...(payload.lines || []));
       offset = payload.nextOffset;
     } while (offset !== null && offset !== undefined);
@@ -949,11 +1000,11 @@
   function fetchBaseAnalysis(item, owner = null) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (baseAnalysisCache.has(cacheKey)) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
       return baseAnalysisCache.get(cacheKey);
     }
     const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(uihAssetUrl(item.analysisPath)).then(async response => {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
@@ -981,17 +1032,17 @@
         item,
         payload: await fetchBaseAnalysis(item, owner)
       }));
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
       updateBaseCatalogSummary(`PEA ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
     } catch (error) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       updateBaseCatalogSummary('อ่านข้อมูล optimized ไม่สำเร็จ');
       toast(`อ่านข้อมูลฐานไม่สำเร็จ: ${error.message}`, 'error');
       throw error;
     } finally {
-      if (!owner || window.permissionOutTrusted?.matches(owner)) {
+      if (!owner || trustedOwnerMatches(owner, 'owner changed before catalog cleanup')) {
         box?.classList.remove('is-loading');
         baseCatalogList?.setAttribute('aria-busy', 'false');
       }
@@ -1012,20 +1063,20 @@
     try {
       setDatasetHealth(peaDatasetStatus, 'กำลังโหลด');
       const response = await authenticatedFetch(`${uihAssetUrl('manifest.json')}?v=1`);
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       let manifest = await response.json();
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (!Array.isArray(manifest.items)) throw new Error('รูปแบบ manifest ไม่ถูกต้อง');
       manifest = mergeManagedCatalog(manifest, await managedCatalog('pea', owner));
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       baseCatalogManifest = manifest;
       baseCatalogIndex = new Map(manifest.items.map(item => [item.id, item]));
       renderBaseCatalog();
       updateBaseCatalogSummary();
       setDatasetHealth(peaDatasetStatus, `${manifest.fileCount.toLocaleString('th-TH')} ชุด`, 'ready');
     } catch (error) {
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       baseCatalogList.innerHTML = '<div class="base-catalog-empty">โหลดรายการไฟล์ไม่สำเร็จ</div>';
       updateBaseCatalogSummary('เชื่อมต่อคลังไฟล์ไม่ได้');
       setDatasetHealth(peaDatasetStatus, 'เชื่อมต่อไม่ได้', 'error');
@@ -1104,11 +1155,11 @@
   function fetchCompareAnalysis(item, owner = null) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (compareAnalysisCache.has(cacheKey)) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
       return compareAnalysisCache.get(cacheKey);
     }
     const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(ufmAssetUrl(item.analysisPath)).then(async response => {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
@@ -1134,17 +1185,17 @@
         item,
         payload: await fetchCompareAnalysis(item, owner)
       }));
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
       updateCompareCatalogSummary(`UFM ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
     } catch (error) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       updateCompareCatalogSummary('อ่านข้อมูล optimized ไม่สำเร็จ');
       toast(`อ่านข้อมูลเปรียบเทียบไม่สำเร็จ: ${error.message}`, 'error');
       throw error;
     } finally {
-      if (!owner || window.permissionOutTrusted?.matches(owner)) {
+      if (!owner || trustedOwnerMatches(owner, 'owner changed before catalog cleanup')) {
         box?.classList.remove('is-loading');
         compareCatalogList?.setAttribute('aria-busy', 'false');
       }
@@ -1244,20 +1295,20 @@
     try {
       setDatasetHealth(ufmDatasetStatus, 'กำลังโหลด');
       const response = await authenticatedFetch(`${ufmAssetUrl('manifest.json')}?v=1`);
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       let manifest = await response.json();
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (!Array.isArray(manifest.items)) throw new Error('รูปแบบ manifest ไม่ถูกต้อง');
       manifest = mergeManagedCatalog(manifest, await managedCatalog('ufm', owner));
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       compareCatalogManifest = manifest;
       compareCatalogIndex = new Map(manifest.items.map(item => [item.id, item]));
       renderCompareCatalog();
       updateCompareCatalogSummary();
       setDatasetHealth(ufmDatasetStatus, `${manifest.fileCount.toLocaleString('th-TH')} ชุด`, 'ready');
     } catch (error) {
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       compareCatalogList.innerHTML = '<div class="base-catalog-empty">โหลดรายการไฟล์ไม่สำเร็จ</div>';
       updateCompareCatalogSummary('เชื่อมต่อคลังไฟล์ไม่ได้');
       setDatasetHealth(ufmDatasetStatus, 'เชื่อมต่อไม่ได้', 'error');
@@ -1328,11 +1379,11 @@
 
   async function fetchPeaChunk(path, owner = null) {
     if (peaChunkCache.has(path)) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลพื้นที่ถูกแทนที่'));
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return Promise.reject(new Error('ข้อมูลพื้นที่ถูกแทนที่'));
       return peaChunkCache.get(path);
     }
     const promise = authenticatedFetch(peaAssetUrl(path)).then(async response => {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลพื้นที่ถูกแทนที่');
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลพื้นที่ถูกแทนที่');
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       return response.json();
     });
@@ -1441,7 +1492,7 @@
   async function resolvePeaAreasForSegments(segments, onProgress = null) {
     const owner = window.permissionOutTrusted?.begin({ kind: 'pea-resolve' });
     if (!peaManifest) await initializePeaLayers(owner);
-    if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
+    if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
     if (!peaManifest) throw new Error('PEA area manifest is unavailable');
     // An empty array may have been created by an older fast-export fallback.
     // Only trust results that this resolver has explicitly completed.
@@ -1455,12 +1506,12 @@
       }));
       const chunkPaths = [...new Set(jobs.flatMap(job => job.samples.flatMap(sample => sample.candidates.map(item => item.chunk))))];
       const chunks = await mapWithConcurrency(chunkPaths, 4, path => fetchPeaChunk(path, owner));
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
       const featureById = new Map(chunks.flatMap(chunk => chunk.features || []).map(feature => [
         String(feature.id || feature.properties?.pea_id), feature
       ]));
       for (const job of jobs) {
-        if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
+        if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
         const matches = new Map();
         for (const sample of job.samples) {
           for (const item of sample.candidates) {
@@ -1534,7 +1585,7 @@
     updatePeaSummary(`กำลังโหลด ${selectedIds.size.toLocaleString('th-TH')} พื้นที่…`);
     try {
       const chunks = await Promise.all(chunkPaths.map(path => fetchPeaChunk(path, owner)));
-      if (!window.permissionOutTrusted?.matches(owner)) return;
+      if (!trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (version !== peaRenderVersion) return;
       const features = chunks.flatMap(chunk => chunk.features || []).filter(feature => selectedIds.has(String(feature.id || feature.properties?.pea_id)));
       clearPeaOverlay();
@@ -1592,10 +1643,10 @@
     updatePeaSummary('กำลังโหลดรายการจาก Supabase…');
     try {
       const response = await authenticatedFetch(peaAssetUrl('manifest.json'));
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       peaManifest = await response.json();
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       buildPeaLookupGrid();
       peaLayerTypes.innerHTML = '';
       for (const [type, count] of Object.entries(peaManifest.typeCounts || {})) {
@@ -1608,10 +1659,10 @@
       renderPeaOptions(); updatePeaSummary();
       if (activePeaSelection().size) schedulePeaMapUpdate();
     } catch (error) {
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       updatePeaSummary(`โหลดรายการไม่สำเร็จ: ${error.message}`);
     } finally {
-      if (!owner || window.permissionOutTrusted?.matches(owner)) peaLayerTrigger.disabled = false;
+      if (!owner || trustedOwnerMatches(owner, 'owner changed before control cleanup')) peaLayerTrigger.disabled = false;
     }
   }
 
@@ -1620,7 +1671,7 @@
     const owner = window.permissionOutTrusted?.begin({ kind: 'formula' });
     try {
       const payload = await authenticatedJson('/api/data/billing-formula?code=permission_fee');
-      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
+      if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return;
       const formula = payload.formula;
       if (formula) {
         window.permissionOutBillingFormula = { ...formula, source: 'supabase' };
@@ -2273,7 +2324,7 @@
       showAuth();
       return;
     }
-    await Promise.all([initializePeaLayers(), initializeBaseCatalog(), initializeCompareCatalog(), initializeBillingFormula()]);
+    await initializeTrustedData();
     if (currentUser) await workspaceRestore();
   }
   initialize().catch(error => { updateAccountUI(); toast(`เริ่มระบบ Cloud ไม่สำเร็จ: ${error.message}`, 'error'); });
