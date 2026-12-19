@@ -238,7 +238,6 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
   body.ux-enhanced.mod1-floating-workspace .leftCol>#setupCard,
   body.ux-enhanced.mod1-floating-workspace .leftCol>#billingCard{
     display:none;
-    width:min(390px,calc(100% - 28px));
     height:auto;
     max-height:calc(100vh - 238px);
     overflow:auto;
