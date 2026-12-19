@@ -1285,7 +1285,7 @@ table.report td.num{
 </head>
 <body>
 
-<div class="analysis-loading-overlay" id="analysisLoadingOverlay" hidden role="dialog" aria-modal="true" aria-labelledby="analysisLoadingTitle" aria-describedby="analysisLoadingDetail">
+<div class="analysis-loading-overlay" id="analysisLoadingOverlay" hidden role="status" aria-live="polite" aria-atomic="true" aria-labelledby="analysisLoadingTitle" aria-describedby="analysisLoadingDetail">
   <div class="analysis-loading-card">
     <span class="analysis-loading-brand">RX</span>
     <div class="analysis-loading-ring" aria-hidden="true"></div>
@@ -1531,8 +1531,9 @@ table.report td.num{
       <button class="primary" id="analyzeBtn">วิเคราะห์เส้นทาง</button>
       <button type="button" class="secondary" id="clearBtn">ล้างข้อมูล</button>
     </div>
-    <div id="loading"><div class="spinner"></div><span>กำลังวิเคราะห์เส้นทาง...</span></div>
+    <div id="loading" role="status" aria-live="polite" aria-atomic="true"><div class="spinner" aria-hidden="true"></div><span>กำลังวิเคราะห์เส้นทาง...</span></div>
     <div id="errBox"></div>
+    <button type="button" class="secondary" id="analysisRetryBtn" hidden>ลองวิเคราะห์อีกครั้ง</button>
   </div>
 
   <!-- STEP 3: Summary Stats -->
@@ -2026,6 +2027,8 @@ window.addEventListener('permission-theme-change', event => {
   if (baseTileLayer && !usingFallbackMap) baseTileLayer.setUrl(event.detail.theme === 'dark' ? darkMapUrl : lightMapUrl);
 });
 let state = { totalA: 0, totalB: 0, nonOverlapB: 0, newLen: 0, removeLen: 0, segmentsB: [], mapSourceLines: [], removedA: 0, removedB: 0 };
+let analysisQuality = { status: 'unknown', complete: false, reason: 'ยังไม่มีผลวิเคราะห์' };
+let lastAnalysisOptions = {};
 let analysisRunRevision = 0;
 let exportSelectionRevision = 0;
 const LARGE_RESULT_THRESHOLD = 1500;
@@ -3979,6 +3982,7 @@ function reportOverlapModeLabel() {
 }
 
 function recomputeAll() {
+  const summaryOwner = window.permissionOutTrusted?.snapshot?.();
   const rateB = parseFloat(document.getElementById('rateB').value) || 0;
   const polesPerKm = Math.round(parseFloat(document.getElementById('polesPerKm').value)) || 29;
   const active = getActiveStatuses();
@@ -4064,8 +4068,14 @@ function recomputeAll() {
 
   const statTotalCost = document.getElementById('statTotalCost');
   if (statTotalCost) statTotalCost.innerHTML = `<span class="liveDot"></span>${fmtNum(summary.total)}`;
+  const currentTuple = window.permissionOutTrusted?.snapshot?.();
+  if (summaryOwner && currentTuple && ['authEpoch', 'accountId', 'role', 'permissionScope'].some(key => summaryOwner[key] !== currentTuple[key])) return;
   window.dispatchEvent(new CustomEvent('permissionout:filtered-summary', {
-    detail: { segmentCount: summary.filteredSegmentCount, distanceKm: summary.kmFiltered, totalPoles: summary.totalPoles, cost: summary.total, memoKey }
+    detail: { segmentCount: summary.filteredSegmentCount, distanceKm: summary.kmFiltered, totalPoles: summary.totalPoles, cost: summary.total, memoKey,
+      revision: { source: typeof filteredSummarySourceRevision === 'number' ? filteredSummarySourceRevision : 0,
+        input: typeof filteredSummaryInputRevision === 'number' ? filteredSummaryInputRevision : 0,
+        filter: typeof filteredSummaryFilterRevision === 'number' ? filteredSummaryFilterRevision : 0 },
+      epoch: summaryOwner?.authEpoch ?? null }
   }));
 }
 
@@ -4080,21 +4090,40 @@ function updateAnalysisLoading(title, detail) {
   if (detailNode && detail) detailNode.textContent = detail;
 }
 
+function setAnalysisQuality(status, reason = '') {
+  analysisQuality = Object.freeze({ status, complete: status === 'complete', reason });
+  window.permissionOutAnalysisQuality = analysisQuality;
+  const exportDisabled = status !== 'complete';
+  ['exportCsvBtn', 'exportKmlBtn', 'exportKmzBtn'].forEach(id => {
+    const button = document.getElementById(id);
+    if (button) { button.disabled = exportDisabled; button.title = exportDisabled ? reason : ''; }
+  });
+  if (status === 'partial') {
+    ['statTotalA', 'statTotalB', 'statOverlap', 'statNonB', 'statTotalPoles', 'statTotalCost', 'costSubtotal', 'costSurcharge', 'costTotal', 'costTotalBig']
+      .forEach(id => { const node = document.getElementById(id); if (node) node.textContent = '0'; });
+    const costStatus = document.getElementById('costStatus');
+    if (costStatus) costStatus.textContent = `ดูตัวอย่างได้ แต่ยังไม่มียอด/ค่าบริการ/บันทึก/ส่งออก — ${reason}`;
+  }
+  if (status === 'complete' && !state.segmentsB.length) {
+    ['statTotalA', 'statTotalB', 'statOverlap', 'statNonB', 'statTotalPoles', 'statTotalCost', 'costSubtotal', 'costSurcharge', 'costTotal', 'costTotalBig']
+      .forEach(id => { const node = document.getElementById(id); if (node) node.textContent = '0'; });
+  }
+}
+
 function showAnalysisLoading(title, detail) {
   updateAnalysisLoading(title, detail);
   const overlay = document.getElementById('analysisLoadingOverlay');
   if (overlay) overlay.hidden = false;
-  document.body.classList.add('is-analysis-loading');
 }
 
 function hideAnalysisLoading() {
   const overlay = document.getElementById('analysisLoadingOverlay');
   if (overlay) overlay.hidden = true;
-  document.body.classList.remove('is-analysis-loading');
 }
 
 window.addEventListener('permissionout:trusted-invalidated', () => {
   analysisRunRevision += 1;
+  setAnalysisQuality('unknown', 'สิทธิ์หรือข้อมูลเปลี่ยน ต้องวิเคราะห์ใหม่');
   window.permissionOutTransientAnalysis = false;
   document.getElementById('analyzeBtn').disabled = false;
   document.getElementById('loading').style.display = 'none';
@@ -4108,6 +4137,7 @@ window.addEventListener('permissionout:trusted-invalidated', () => {
 });
 
 async function runAnalysis(options = {}) {
+  lastAnalysisOptions = { ...options };
   if (Object.prototype.hasOwnProperty.call(options, 'quickRegionProvinces')) {
     window.permissionOutQuickRegionProvinces = Array.isArray(options.quickRegionProvinces)
       ? [...options.quickRegionProvinces]
@@ -4145,7 +4175,9 @@ async function runAnalysis(options = {}) {
   const limitThreeEnabled = reportOverlapModes.has('limit-three') && !dedupeEnabled && !limitTwoEnabled;
 
   const btn = document.getElementById('analyzeBtn');
+  const retryBtn = document.getElementById('analysisRetryBtn');
   btn.disabled = true;
+  if (retryBtn) retryBtn.hidden = true;
   showAnalysisLoading(
     'กำลังโหลดข้อมูล',
     options.quickRegionProvinces?.length
@@ -4163,6 +4195,7 @@ async function runAnalysis(options = {}) {
     const t0 = performance.now();
     const singleFileMode = hasBase !== hasCompare; // มีไฟล์แค่ฝั่งฐานหรือฝั่งเปรียบเทียบเพียงฝั่งเดียว
     let transientFileErrors = [];
+    let sourceFileErrors = [];
     let transientParsedLines = [];
 
     if (isTransientAnalysis) {
@@ -4194,9 +4227,9 @@ async function runAnalysis(options = {}) {
     // ไฟล์ภายนอกแบบชั่วคราวจะถูกเพิ่มในฝั่งเปรียบเทียบ โดยยังคงข้อมูลจากฐานที่ผู้ใช้เลือกไว้
     const baseFiles = filesForGroup('BASE');
     const compareFiles = filesForGroup('COMPARE');
-    const [baseTexts, compareTexts, optimizedBaseLines, optimizedCompareLines] = await Promise.all([
-      Promise.all(baseFiles.map(f => readKmlOrKmzText(f))),
-      Promise.all(compareFiles.map(f => readKmlOrKmzText(f))),
+    const [baseResults, compareResults, optimizedBaseLines, optimizedCompareLines] = await Promise.all([
+      Promise.all(baseFiles.map(async f => { try { return { text: await readKmlOrKmzText(f), error: null }; } catch (error) { return { text: '', error: { fileName: f?.name || 'ไฟล์ฐาน', message: error?.message || 'ไม่สามารถอ่านไฟล์ได้' } }; } })),
+      Promise.all(compareFiles.map(async f => { try { return { text: await readKmlOrKmzText(f), error: null }; } catch (error) { return { text: '', error: { fileName: f?.name || 'ไฟล์เปรียบเทียบ', message: error?.message || 'ไม่สามารถอ่านไฟล์ได้' } }; } })),
       selectedBaseDatasetCount() && typeof window.permissionOutLoadGroupLines === 'function'
         ? window.permissionOutLoadGroupLines('BASE')
         : Promise.resolve([]),
@@ -4208,6 +4241,9 @@ async function runAnalysis(options = {}) {
     if (!ownsAnalysis()) return;
     if (runRevision !== analysisRunRevision) return;
     updateAnalysisLoading('กำลังเตรียมเส้นทาง', 'กำลังกรองและจัดกลุ่มข้อมูลตามเงื่อนไขที่เลือก');
+    sourceFileErrors = [...baseResults, ...compareResults].map(result => result.error).filter(Boolean);
+    const baseTexts = baseResults.map(result => result.text);
+    const compareTexts = compareResults.map(result => result.text);
     let linesA = optimizedBaseLines.concat(baseTexts.flatMap((text, index) =>
       parseKML(text, baseFiles[index]?.name || '').map(line => {
         line.sourceFile = baseFiles[index]?.name || '';
@@ -4320,12 +4356,16 @@ async function runAnalysis(options = {}) {
     if (hasBase) noteParts.push(`ข้อมูลฐาน ${rawCountA} เส้น${dedupeA.removedCount ? ` (ตัดซ้ำ ${dedupeA.removedCount})` : ''}`);
     if (hasCompare) noteParts.push(`${isTransientAnalysis ? `เปรียบเทียบกับไฟล์ภายนอกชั่วคราว ${transientFiles.length - transientFileErrors.length}/${transientFiles.length} ไฟล์` : 'เปรียบเทียบ'} · ${rawCountB} เส้น${dedupeB.removedCount ? ` (ตัดซ้ำ ${dedupeB.removedCount})` : ''}`);
     noteParts.push(`รายงาน: ${reportOverlapModeLabel()}`);
-    const importNote = noteParts.join(' · ');
+    const allFileErrors = [...transientFileErrors, ...sourceFileErrors];
+    const isPartial = allFileErrors.length > 0;
+    const partialReason = allFileErrors.map(error => `${error.fileName}: ${error.message}`).join(' · ');
+    const importNote = noteParts.concat(isPartial ? [`ข้อมูลไม่ครบ: ${partialReason}`] : []).join(' · ');
     document.getElementById('execMeta').textContent = `${dateStr} · ${timeStr} · ${importNote} · ${state.segmentsB.length} ช่วง${breakdown} · ${elapsedMs.toLocaleString('th-TH')} มิลลิวินาที`;
 
     previews = { BASE: null, COMPARE: null };
     updateAnalysisLoading('กำลังแสดงผล', 'กำลังจัดเตรียมแผนที่ ตาราง และสรุปค่าบริการ');
     drawResults(resB);
+    setAnalysisQuality(isPartial ? 'partial' : 'complete', isPartial ? partialReason : 'ข้อมูลครบถ้วน');
     document.getElementById('mapStatus').textContent = aggregateResultMode
       ? `แสดงผลแบบรวมเส้นความเร็วสูง ${state.segmentsB.length.toLocaleString('th-TH')} ช่วง · คำนวณและ Export ครบทั้งหมด`
       : (singleFileMode
@@ -4337,18 +4377,22 @@ async function runAnalysis(options = {}) {
 
     document.getElementById('reportCard').style.display = 'block';
     document.getElementById('results').style.display = 'block';
-    costStatus.textContent = state.segmentsB.length > 0
-      ? `${isTransientAnalysis ? 'ผลเปรียบเทียบกับไฟล์ภายนอก (ไม่บันทึก) · ' : ''}เริ่มต้นคำนวณค่าพาดสายครบทุกเส้นที่ Import ${state.segmentsB.length.toLocaleString('th-TH')} ช่วง — เมื่อกรองในการ์ด 4 ยอดจะปรับตามผลกรอง`
-      : 'วิเคราะห์เสร็จแล้ว — ไม่พบช่วงเส้นทาง จึงไม่มีค่าบริการให้คำนวณ';
+    if (analysisQuality.status !== 'partial') {
+      costStatus.textContent = state.segmentsB.length > 0
+        ? `${isTransientAnalysis ? 'ผลเปรียบเทียบกับไฟล์ภายนอก (ไม่บันทึก) · ' : ''}เริ่มต้นคำนวณค่าพาดสายครบทุกเส้นที่ Import ${state.segmentsB.length.toLocaleString('th-TH')} ช่วง — เมื่อกรองในการ์ด 4 ยอดจะปรับตามผลกรอง`
+        : 'วิเคราะห์เสร็จแล้ว — ไม่พบช่วงเส้นทาง จึงไม่มีค่าบริการให้คำนวณ';
+    }
     window.permissionOutTransientAnalysis = isTransientAnalysis;
     window.dispatchEvent(new CustomEvent('permissionout:analysis-complete', { detail: { elapsedMs, segmentCount: state.segmentsB.length, transient: isTransientAnalysis } }));
-    return { transient: isTransientAnalysis, fileErrors: transientFileErrors, segmentCount: state.segmentsB.length };
+    return { transient: isTransientAnalysis, fileErrors: allFileErrors, segmentCount: state.segmentsB.length, quality: analysisQuality.status };
   } catch (e) {
     if (!ownsAnalysis()) return;
     errBox.textContent = 'เกิดข้อผิดพลาด: ' + e.message;
     errBox.style.display = 'block';
     costStatus.className = 'dedupeNote';
     costStatus.textContent = 'วิเคราะห์ไม่สำเร็จ — ยังไม่มีผลค่าบริการ';
+    setAnalysisQuality('unknown', `วิเคราะห์ไม่สำเร็จ: ${e.message}`);
+    if (retryBtn) retryBtn.hidden = false;
   } finally {
     if (ownsAnalysis()) {
       btn.disabled = false;
@@ -4357,6 +4401,8 @@ async function runAnalysis(options = {}) {
     }
   }
 }
+
+document.getElementById('analysisRetryBtn')?.addEventListener('click', () => runAnalysis(lastAnalysisOptions));
 
 /* ===================== CSV Export (UTF-8) ===================== */
 
@@ -5060,7 +5106,7 @@ async function exportCSV(options = {}) {
   const templateNow = new Date();
   const templatePad = value => String(value).padStart(2, '0');
   const templateFilename = `Template_CSV_${templateNow.getFullYear()}${templatePad(templateNow.getMonth() + 1)}${templatePad(templateNow.getDate())}_${templatePad(templateNow.getHours())}${templatePad(templateNow.getMinutes())}.csv`;
-  downloadBlob(templateBlob, templateFilename);
+  if (!downloadBlob(templateBlob, templateFilename, options.__exportGuard)) return null;
   return { filename: templateFilename, itemCount: templateMatches.length, size: templateBlob.size };
 
   /* Legacy detailed CSV report retained below for field-reference compatibility. */
@@ -5287,7 +5333,7 @@ async function exportCSV(options = {}) {
   const ts = new Date();
   const pad = n => String(n).padStart(2, '0');
   const filename = `kml_compare_report_${ts.getFullYear()}${pad(ts.getMonth() + 1)}${pad(ts.getDate())}_${pad(ts.getHours())}${pad(ts.getMinutes())}.csv`;
-  downloadBlob(blob, filename);
+  if (!downloadBlob(blob, filename, options.__exportGuard)) return null;
   return { filename, itemCount: exportSegments.length, size: blob.size };
 }
 
@@ -5378,7 +5424,40 @@ function exportTimestamp() {
   const pad = n => String(n).padStart(2, '0');
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}_${pad(now.getHours())}${pad(now.getMinutes())}`;
 }
-function downloadBlob(blob, filename) {
+function exportFilterSignature() {
+  return JSON.stringify({
+    revision: exportSelectionRevision,
+    statuses: getActiveStatuses(),
+    provinces: getSelectedProvinces(),
+    overlaps: getActiveOverlaps(),
+    cableStatuses: getSelectedCableStatuses(),
+    categories: getActiveCategories(),
+    mode: exportIncludesPeaDetails()
+  });
+}
+function createExportGuard(options) {
+  const owner = window.permissionOutTrusted?.begin?.({ kind: 'export', inputRevision: analysisRunRevision });
+  return Object.freeze({
+    owner,
+    revision: exportSelectionRevision,
+    filterSignature: exportFilterSignature(),
+    options: Object.freeze({ ...(options || {}) }),
+    eligibility: Object.freeze({ ...(window.permissionOutExportEligibility?.() || { eligible: true }) })
+  });
+}
+function exportGuardIsValid(guard) {
+  const eligibility = window.permissionOutExportEligibility?.() || { eligible: true };
+  return Boolean(guard && analysisQuality.complete && eligibility.eligible &&
+    (!guard.owner || window.permissionOutTrusted?.matches?.(guard.owner)) &&
+    guard.revision === exportSelectionRevision && guard.filterSignature === exportFilterSignature() &&
+    eligibility.authEpoch === guard.eligibility.authEpoch);
+}
+function downloadBlob(blob, filename, guard = null) {
+  if (guard && !exportGuardIsValid(guard)) {
+    if (blob && typeof blob.arrayBuffer === 'function') blob.arrayBuffer().catch(() => {});
+    setExportStatus('ข้อมูลหรือสิทธิ์เปลี่ยน กรุณาตรวจสอบก่อนส่งออกอีกครั้ง', 'error');
+    return false;
+  }
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -5387,6 +5466,7 @@ function downloadBlob(blob, filename) {
   link.click();
   document.body.removeChild(link);
   setTimeout(() => URL.revokeObjectURL(url), 0);
+  return true;
 }
 function geoJsonPolygonToKml(geometry) {
   const polygon = rings => `<Polygon><tessellate>1</tessellate><outerBoundaryIs><LinearRing><coordinates>${rings[0].map(c => `${c[0]},${c[1]},0`).join(' ')}</coordinates></LinearRing></outerBoundaryIs>${rings.slice(1).map(ring => `<innerBoundaryIs><LinearRing><coordinates>${ring.map(c => `${c[0]},${c[1]},0`).join(' ')}</coordinates></LinearRing></innerBoundaryIs>`).join('')}</Polygon>`;
@@ -5886,6 +5966,10 @@ function buildSelectedKml(segments, peaFeatures = [], precomputedOverlapGroups =
     `</ExtendedData>${styles}<Style id="pea-area"><LineStyle><color>ffb44b6d</color><width>2</width></LineStyle><PolyStyle><color>337c3aed</color></PolyStyle></Style>${placemarks}<Folder><name>PEA Areas</name>${peaFeatures.map(feature => `<Placemark><name>${xmlEscape(feature.properties?.name || feature.id || 'PEA area')}</name><styleUrl>#pea-area</styleUrl><ExtendedData><Data name="pea_area_id"><value>${xmlEscape(feature.id || feature.properties?.pea_id || '')}</value></Data><Data name="pea_area_name"><value>${xmlEscape(feature.properties?.name || '')}</value></Data><Data name="pea_office_type"><value>${xmlEscape(feature.properties?.office_type || '')}</value></Data></ExtendedData>${geoJsonPolygonToKml(feature.geometry)}</Placemark>`).join('')}</Folder></Document></kml>`;
 }
 function ensureSegmentsAvailableForExport() {
+  if (!analysisQuality.complete) {
+    setExportStatus(`ยังส่งออกไม่ได้ — ${analysisQuality.reason || 'ผลวิเคราะห์ไม่สมบูรณ์'}`, 'error');
+    return false;
+  }
   if (state.segmentsB.length === 0 && state.totalB === 0) {
     alert('กรุณานำเข้าและวิเคราะห์เส้นทางก่อน Export');
     return false;
@@ -5907,7 +5991,7 @@ async function exportKML(options = {}) {
   await new Promise(resolve => setTimeout(resolve, 0));
   const blob = new Blob([buildSelectedKml(segments, peaFeatures, overlapGroups)], { type: 'application/vnd.google-earth.kml+xml;charset=utf-8' });
   const filename = `kml_compare_selected_${exportTimestamp()}.kml`;
-  downloadBlob(blob, filename);
+  if (!downloadBlob(blob, filename, options.__exportGuard)) return null;
   return { filename, itemCount: segments.length, size: blob.size };
 }
 async function exportKMZ(options = {}) {
@@ -5928,7 +6012,7 @@ async function exportKMZ(options = {}) {
     : { type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 3 } },
     metadata => setExportStatus(`กำลังบีบอัด KMZ ${Math.round(metadata.percent || 0)}%…`, 'busy'));
   const filename = `kml_compare_selected_${exportTimestamp()}.kmz`;
-  downloadBlob(blob, filename);
+  if (!downloadBlob(blob, filename, options.__exportGuard)) return null;
   return { filename, itemCount: segments.length, size: blob.size };
 }
 
@@ -6018,8 +6102,11 @@ async function runExport(format, button, exporter, optionsConfirmed = false) {
   try {
     const options = await requestExportTrimOptions(format);
     if (!options) { setExportStatus('ยกเลิกการส่งออกแล้ว'); return; }
-    const result = await exporter(options);
+    const exportGuard = createExportGuard(options);
+    const guardedOptions = { ...options, __exportGuard: exportGuard };
+    const result = await exporter(guardedOptions);
     if (!result) {
+      if (exportStatus?.textContent?.includes('ข้อมูลหรือสิทธิ์เปลี่ยน')) return;
       setExportStatus('ไม่พบข้อมูลที่ตรงกับตัวกรองสำหรับส่งออก', 'error');
       return;
     }

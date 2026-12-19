@@ -380,6 +380,13 @@ body.ux-enhanced #loading{
   align-items:center;
   margin-block-start:var(--ux-space-3);
 }
+body.is-analysis-loading{overflow:auto;}
+.analysis-loading-overlay{position:relative;inset:auto;z-index:1;display:block;padding:0;background:transparent;backdrop-filter:none;-webkit-backdrop-filter:none;}
+.analysis-loading-card{width:auto;margin:0;padding:10px 12px;border:1px solid var(--ux-border);border-radius:12px;background:var(--ux-surface-soft);box-shadow:none;text-align:left;}
+.analysis-loading-brand,.analysis-loading-ring{display:none;}
+.analysis-loading-title{font-size:.88rem;}
+.analysis-loading-detail{margin:3px 0 8px;font-size:.76rem;}
+.analysis-loading-track{height:4px;}
 
 /* Billing: clear reading order — calculation, total, then export. */
 body.ux-enhanced #billingCard{

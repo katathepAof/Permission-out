@@ -65,6 +65,12 @@
     invalidate: invalidateTrusted,
     snapshot: () => Object.freeze({ ...trustedState })
   };
+  window.permissionOutExportEligibility = () => ({
+    eligible: !cloudRequired || Boolean(currentUser && currentProfile?.role),
+    authEpoch: trustedState.authEpoch,
+    accountId: trustedState.accountId,
+    role: trustedState.role
+  });
   function clearUiStorage(reason) {
     const cleared = [];
     for (const storage of [window.localStorage, window.sessionStorage]) {
@@ -1474,6 +1480,10 @@
     }
     if (!state?.segmentsB?.length) {
       if (!silent) toast('กรุณาวิเคราะห์เส้นทางก่อนบันทึก', 'error');
+      return;
+    }
+    if (window.permissionOutAnalysisQuality && !window.permissionOutAnalysisQuality.complete) {
+      if (!silent) toast(`ยังบันทึกไม่ได้: ${window.permissionOutAnalysisQuality.reason || 'ผลวิเคราะห์ไม่สมบูรณ์'}`, 'error');
       return;
     }
     const name = titleInput?.value.trim() || 'MOD 1';
