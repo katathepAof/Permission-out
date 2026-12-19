@@ -163,6 +163,36 @@
   ).join('');
   container.insertBefore(workflow, layout);
 
+  const workspaceStatus = document.createElement('section');
+  workspaceStatus.id = 'mod1WorkspaceStatus';
+  workspaceStatus.className = 'mod1-workspace-status';
+  workspaceStatus.hidden = true;
+  workspaceStatus.setAttribute('role', 'status');
+  workspaceStatus.setAttribute('aria-live', 'polite');
+  workspaceStatus.setAttribute('aria-atomic', 'true');
+  workspaceStatus.innerHTML = '<p class="mod1-workspace-status-copy"></p><div class="mod1-workspace-status-actions"><button type="button" class="secondary" data-workspace-action="select" hidden>เลือกข้อมูล</button><button type="button" class="secondary" data-workspace-action="reset" hidden>เริ่มใหม่</button></div>';
+  container.insertBefore(workspaceStatus, layout);
+
+  const resetDialog = document.createElement('dialog');
+  resetDialog.id = 'mod1WorkspaceResetDialog';
+  resetDialog.className = 'mod1-workspace-reset-dialog';
+  resetDialog.innerHTML = '<form method="dialog"><h2>เริ่มใหม่</h2><p>ล้างตัวเลือกและผลวิเคราะห์ในหน้านี้หรือไม่?</p><div class="mod1-workspace-dialog-actions"><button value="cancel" class="secondary">ยกเลิก</button><button value="confirm" class="primary">เริ่มใหม่</button></div></form>';
+  document.body.appendChild(resetDialog);
+  const resetButton = workspaceStatus.querySelector('[data-workspace-action="reset"]');
+  resetButton?.addEventListener('click', () => {
+    const returnFocus = resetButton;
+    resetDialog.returnValue = '';
+    resetDialog.showModal();
+    resetDialog.querySelector('button[value="cancel"]')?.focus();
+    resetDialog.addEventListener('close', () => {
+      if (resetDialog.returnValue === 'confirm') document.getElementById('clearBtn')?.click();
+      returnFocus.focus();
+    }, { once: true });
+  });
+  workspaceStatus.querySelector('[data-workspace-action="select"]')?.addEventListener('click', () => {
+    document.querySelector('[data-mod1-nav="datasets"]')?.click();
+  });
+
   const sourceSwitch = q('.source-role-switch', setupCard);
   const dataGrid = q('.grid2', setupCard);
   const quickLoader = q('.quick-area-loader', setupCard);
@@ -833,6 +863,47 @@
     if (body.dataset.floatingPanel && esc?.claim(event, 'panel')) setFloatingPanel(null);
     else if (body.classList.contains('mod1-map-tools-open') && esc?.claim(event, 'panel')) setMapToolsPanel(false);
   });
+
+  // Keep the loading modal authoritative even though its caller lives in production.js.
+  const analysisOverlay = q('#analysisLoadingOverlay');
+  let analysisPageLock = null;
+  function lockAnalysisPage() {
+    if (!analysisOverlay || analysisPageLock) return;
+    analysisPageLock = {
+      bodyOverflow: body.style.overflow,
+      documentOverflow: document.documentElement.style.overflow,
+      inert: Array.from(body.children).filter(element => element !== analysisOverlay).map(element => ({ element, inert: element.inert }))
+    };
+    analysisPageLock.inert.forEach(({ element }) => { element.inert = true; });
+    body.style.overflow = 'hidden';
+    document.documentElement.style.overflow = 'hidden';
+    body.classList.add('is-analysis-loading');
+  }
+  function unlockAnalysisPage() {
+    if (!analysisPageLock) return;
+    analysisPageLock.inert.forEach(({ element, inert }) => { element.inert = inert; });
+    body.style.overflow = analysisPageLock.bodyOverflow;
+    document.documentElement.style.overflow = analysisPageLock.documentOverflow;
+    body.classList.remove('is-analysis-loading');
+    analysisPageLock = null;
+  }
+  const productionShowAnalysisLoading = window.showAnalysisLoading;
+  const productionHideAnalysisLoading = window.hideAnalysisLoading;
+  if (analysisOverlay && typeof productionShowAnalysisLoading === 'function' && typeof productionHideAnalysisLoading === 'function') {
+    window.showAnalysisLoading = function (...args) {
+      productionShowAnalysisLoading(...args);
+      lockAnalysisPage();
+    };
+    window.hideAnalysisLoading = function (...args) {
+      try { productionHideAnalysisLoading(...args); } finally { unlockAnalysisPage(); }
+    };
+  }
+
+  // The quick summary must expose every selected region, not an abbreviated count.
+  if (typeof window.regionSelectionLabel === 'function') {
+    window.regionSelectionLabel = regions => (regions || []).map(region => `กฟ${region}`).join(', ');
+    qa('.region-multi-select').forEach(control => window.updateRegionMultiSummary?.(control));
+  }
 
   document.documentElement.classList.add('ux-ready');
 })();

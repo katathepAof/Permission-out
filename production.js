@@ -90,6 +90,153 @@
     return cleared;
   }
 
+  const WORKSPACE_KEY = 'permission-out.mod1-workspace.v1';
+  const WORKSPACE_SALT_KEY = 'permission-out.mod1-binding-salt.v1';
+  const WORKSPACE_TTL = 8 * 60 * 60 * 1000;
+  const WORKSPACE_MAX_BYTES = 128 * 1024;
+  let workspaceHydrating = false;
+  let workspaceResetting = false;
+  let workspaceBinding = null;
+  let workspaceSaveTimer = 0;
+  let workspaceRestoreGeneration = 0;
+  const workspaceStorage = () => window.sessionStorage;
+  const workspaceRemove = () => { try { workspaceStorage().removeItem(WORKSPACE_KEY); workspaceStorage().removeItem(WORKSPACE_SALT_KEY); } catch { /* storage may be unavailable */ } };
+  const workspaceUtf8Bytes = value => new TextEncoder().encode(value).byteLength;
+  async function workspaceDigest(value) {
+    if (!crypto?.subtle) return null;
+    const bytes = new TextEncoder().encode(value);
+    const hash = await crypto.subtle.digest('SHA-256', bytes);
+    return [...new Uint8Array(hash)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+  }
+  function workspaceLengthEncode(parts) { return parts.map(part => `${String(part).length}:${String(part)}`).join(''); }
+  async function ensureWorkspaceBinding() {
+    if (workspaceBinding || !currentUser || !currentProfile) return workspaceBinding;
+    try {
+      const storage = workspaceStorage();
+      let salt = storage.getItem(WORKSPACE_SALT_KEY);
+      if (!salt) {
+        salt = crypto.randomUUID ? crypto.randomUUID() : [...crypto.getRandomValues(new Uint8Array(16))].map(v => v.toString(16).padStart(2, '0')).join('');
+        storage.setItem(WORKSPACE_SALT_KEY, salt);
+      }
+      workspaceBinding = await workspaceDigest(workspaceLengthEncode([
+        salt, currentUser.id, currentProfile.role, JSON.stringify(currentProfile.permissions || {})
+      ]));
+      return workspaceBinding;
+    } catch { return null; }
+  }
+  async function workspaceCatalogRevision() {
+    const fingerprint = manifest => manifest?.items?.length
+      ? workspaceDigest(manifest.items.map(item => [item.source || '', item.id, item.managed ? `managed:${item.versionNo || 0}` : (item.immutableAssetId || item.analysisPath || '')].join('|')).sort().join('\n'))
+      : null;
+    return { pea: await fingerprint(baseCatalogManifest), ufm: await fingerprint(compareCatalogManifest) };
+  }
+  function workspaceSetStatus(message = '', { reset = false, select = false } = {}) {
+    const root = document.getElementById('mod1WorkspaceStatus');
+    if (!root) return;
+    root.hidden = !message;
+    const copy = root.querySelector('.mod1-workspace-status-copy');
+    if (copy) copy.textContent = message;
+    const resetButton = root.querySelector('[data-workspace-action="reset"]');
+    const selectButton = root.querySelector('[data-workspace-action="select"]');
+    if (resetButton) resetButton.hidden = !reset;
+    if (selectButton) selectButton.hidden = !select;
+  }
+  function workspaceArray(selector) { return [...document.querySelectorAll(selector)].filter(input => input.checked).map(input => String(input.value)); }
+  function workspaceSelections() { return {
+    peaBase: [...baseCatalogSelected], peaCompare: [...peaCompareCatalogSelected],
+    ufmBase: [...ufmBaseCatalogSelected], ufmCompare: [...compareCatalogSelected]
+  }; }
+  function workspaceControls() {
+    const values = id => document.getElementById(id)?.value || '';
+    return {
+      threshold: numeric('threshold', 20), interval: numeric('interval', 5), polesPerKm: numeric('polesPerKm', 29),
+      rateB: numeric('rateB', 2.8), surchargePct: numeric('surchargePct', 5),
+      reportOverlapModes: [...document.querySelectorAll('input[name="reportOverlapMode"]:checked')].map(input => input.value),
+      reportCategories: workspaceArray('.categoryFilter'), maxiMapStatuses: maxiMapStatuses === null ? null : [...maxiMapStatuses],
+      filters: { peaRegions: selectedPeaRegions('peaRegionFilter'), province: values('provinceFilter'), office: values('peaOfficeFilter'),
+        statuses: workspaceArray('.statusFilter'), overlaps: workspaceArray('.overlapFilter'), cableStatuses: workspaceArray('.cableStatusOption') }
+    };
+  }
+  async function workspaceEnvelope() {
+    const authBinding = await ensureWorkspaceBinding();
+    if (!authBinding) return null;
+    const revisions = await workspaceCatalogRevision();
+    if (!revisions.pea || !revisions.ufm) return null;
+    const quick = { regions: selectedPeaRegions('quickPeaRegion'), useRd03: Boolean(document.getElementById('quickUseRd03')?.checked), useRd05: Boolean(document.getElementById('quickUseRd05')?.checked), useMaxi: Boolean(document.getElementById('quickUseMaxi')?.checked), analyzedProvinces: Array.isArray(window.permissionOutQuickRegionProvinces) ? [...window.permissionOutQuickRegionProvinces] : [] };
+    const selections = workspaceSelections();
+    const namesFor = (manifest, ids) => ids.map(id => manifest?.items?.find(item => item.id === id)?.name).filter(name => typeof name === 'string' && name.length <= 160);
+    const catalogOnly = !window.permissionOutTransientAnalysis && !window.permissionOutBaseFiles?.length && !window.permissionOutCompareFiles?.length;
+    return { version: 1, savedAt: Date.now(), expiresAt: Date.now() + WORKSPACE_TTL, authBinding, catalogRevision: revisions, sourceMode: quick.regions.length ? 'quick' : 'manual', catalogSelections: selections, datasets: { base: { ids: [...window.permissionOutBaseDatasetIds], names: namesFor(baseCatalogManifest, [...new Set([...selections.peaBase, ...selections.ufmBase])] ) }, compare: { ids: [...window.permissionOutCompareDatasetIds], names: namesFor(compareCatalogManifest, [...new Set([...selections.peaCompare, ...selections.ufmCompare])] ) } }, quick, settings: workspaceControls(), filters: workspaceControls().filters, result: { hadCompleteResult: catalogOnly && Boolean(window.permissionOutAnalysisQuality?.complete), inputFingerprint: catalogOnly ? await workspaceDigest(JSON.stringify({ revisions, selections, quick })) : null } };
+  }
+  async function workspaceSaveNow() {
+    if (workspaceHydrating || workspaceResetting || !currentUser) return;
+    const envelope = await workspaceEnvelope();
+    if (!envelope) return;
+    try {
+      const serialized = JSON.stringify(envelope);
+      if (workspaceUtf8Bytes(serialized) > WORKSPACE_MAX_BYTES) { workspaceRemove(); workspaceSetStatus('เก็บงานต่อไม่ได้ เนื่องจากข้อมูลเกินขนาดที่กำหนด', { reset: true }); return; }
+      workspaceStorage().setItem(WORKSPACE_KEY, serialized);
+    } catch { workspaceRemove(); workspaceSetStatus('ใช้งานหน้านี้ได้ แต่เมื่อออกจากหน้าอาจต้องเลือกข้อมูลใหม่', { reset: true }); }
+  }
+  function workspaceScheduleSave() { if (workspaceHydrating || workspaceResetting) return; clearTimeout(workspaceSaveTimer); workspaceSaveTimer = setTimeout(() => { workspaceSaveNow().catch(() => {}); }, 220); }
+  function workspaceValidEnvelope(candidate, serialized = '') {
+    const lists = ['peaBase','peaCompare','ufmBase','ufmCompare'];
+    return candidate && (!serialized || workspaceUtf8Bytes(serialized) <= WORKSPACE_MAX_BYTES) && candidate.version === 1
+      && Number.isFinite(candidate.savedAt) && candidate.savedAt <= Date.now()
+      && Number.isFinite(candidate.expiresAt) && candidate.expiresAt > Date.now()
+      && candidate.expiresAt - candidate.savedAt <= WORKSPACE_TTL
+      && typeof candidate.authBinding === 'string' && /^[a-f0-9]{64}$/.test(candidate.authBinding)
+      && ['manual','quick'].includes(candidate.sourceMode)
+      && candidate.catalogRevision && typeof candidate.catalogRevision.pea === 'string' && typeof candidate.catalogRevision.ufm === 'string'
+      && candidate.catalogSelections && lists.every(name => Array.isArray(candidate.catalogSelections[name]) && candidate.catalogSelections[name].length <= 500 && candidate.catalogSelections[name].every(id => typeof id === 'string' && id.length <= 160))
+      && candidate.quick && Array.isArray(candidate.quick.regions) && candidate.quick.regions.length <= 13 && candidate.quick.regions.every(region => typeof region === 'string' && region.length <= 32)
+      && Array.isArray(candidate.quick.analyzedProvinces) && candidate.quick.analyzedProvinces.length <= 100 && candidate.quick.analyzedProvinces.every(value => typeof value === 'string' && value.length <= 160)
+      && candidate.settings && candidate.filters && candidate.result && typeof candidate.result.hadCompleteResult === 'boolean';
+  }
+  function workspaceApplyControls(data) {
+    const settings = data.settings || {};
+    ['threshold','interval','polesPerKm','rateB','surchargePct'].forEach(id => { if (settings[id] !== undefined) { const el = document.getElementById(id); if (el) el.value = settings[id]; } });
+    document.querySelectorAll('input[name="reportOverlapMode"]').forEach(input => { input.checked = (settings.reportOverlapModes || ['keep']).includes(input.value); });
+    const dedupe = document.getElementById('dedupeToggle');
+    if (dedupe) dedupe.checked = settings.reportOverlapModes?.includes('dedupe');
+    document.querySelectorAll('.categoryFilter').forEach(input => { input.checked = (settings.reportCategories || []).includes(input.value); });
+    setSelectedPeaRegions('quickPeaRegion', data.quick.regions || []); setSelectedPeaRegions('peaRegionFilter', data.filters.peaRegions || []);
+    const setValue = (id, value) => { const el = document.getElementById(id); if (el && typeof value === 'string') el.value = value; };
+    setValue('provinceFilter', data.filters.province); setValue('peaOfficeFilter', data.filters.office);
+    document.querySelectorAll('.statusFilter').forEach(input => { input.checked = (data.filters.statuses || []).includes(input.value); });
+    document.querySelectorAll('.overlapFilter').forEach(input => { input.checked = (data.filters.overlaps || []).includes(input.value); });
+    if (Array.isArray(settings.maxiMapStatuses)) maxiMapStatuses = new Set(settings.maxiMapStatuses);
+    populateProvinceFilter(); populateCableStatusFilter();
+  }
+  async function workspaceRestore() {
+    const generation = ++workspaceRestoreGeneration;
+    workspaceSetStatus('กำลังตรวจสอบงานก่อนหน้า…');
+    let candidate;
+    let serialized = '';
+    try { serialized = workspaceStorage().getItem(WORKSPACE_KEY) || ''; candidate = JSON.parse(serialized || 'null'); } catch { workspaceRemove(); workspaceSetStatus('คืนค่างานไม่ได้ กรุณาเลือกข้อมูลอีกครั้ง', { reset: true, select: true }); return; }
+    const binding = await ensureWorkspaceBinding();
+    const revisions = await workspaceCatalogRevision();
+    if (generation !== workspaceRestoreGeneration || !workspaceValidEnvelope(candidate, serialized) || candidate.authBinding !== binding || candidate.catalogRevision.pea !== revisions.pea || candidate.catalogRevision.ufm !== revisions.ufm) {
+      if (candidate) workspaceRemove();
+      workspaceSetStatus(candidate?.catalogRevision ? 'ชุดข้อมูลเดิมเปลี่ยนไป กรุณาเลือกข้อมูลอีกครั้ง' : '', { reset: Boolean(candidate), select: Boolean(candidate) });
+      return;
+    }
+    const valid = name => Array.isArray(candidate.catalogSelections[name]) && candidate.catalogSelections[name].every(id => (name.startsWith('pea') ? baseCatalogIndex : compareCatalogIndex).has(id));
+    if (!['peaBase','peaCompare','ufmBase','ufmCompare'].every(valid)) { workspaceRemove(); workspaceSetStatus('คืนค่าได้บางส่วน กรุณาตรวจสอบชุดข้อมูลก่อนคำนวณ', { reset: true, select: true }); return; }
+    workspaceHydrating = true;
+    try {
+      baseCatalogSelected.clear(); candidate.catalogSelections.peaBase.forEach(id => baseCatalogSelected.add(id)); peaCompareCatalogSelected.clear(); candidate.catalogSelections.peaCompare.forEach(id => peaCompareCatalogSelected.add(id));
+      ufmBaseCatalogSelected.clear(); candidate.catalogSelections.ufmBase.forEach(id => ufmBaseCatalogSelected.add(id)); compareCatalogSelected.clear(); candidate.catalogSelections.ufmCompare.forEach(id => compareCatalogSelected.add(id));
+      workspaceApplyControls(candidate); syncLogicalDatasetSelections(); renderBaseCatalog(); renderCompareCatalog(); updateBaseCatalogSummary(); updateCompareCatalogSummary();
+    } finally { workspaceHydrating = false; }
+    if (!candidate.result.hadCompleteResult) { workspaceSetStatus('คืนค่าการเลือกแล้ว ยังไม่ได้คำนวณ', { reset: true }); return; }
+    workspaceSetStatus('กำลังคำนวณผลใหม่จากชุดข้อมูลเดิม…', { reset: true });
+    const result = await runAnalysis(candidate.sourceMode === 'quick' ? { quickRegionProvinces: candidate.quick.analyzedProvinces } : {});
+    if (generation !== workspaceRestoreGeneration) return;
+    if (result?.quality === 'complete') workspaceSetStatus(result.segmentCount ? `คืนค่าการเลือกและคำนวณใหม่แล้ว · ${result.segmentCount.toLocaleString('th-TH')} ช่วง` : 'คำนวณใหม่แล้ว · ไม่พบช่วงที่ตรงกัน', { reset: true });
+    else workspaceSetStatus('คืนค่างานไม่ได้ กรุณาเลือกข้อมูลอีกครั้ง', { reset: true, select: true });
+  }
+
   function hideForCrossTab() {
     clearAll();
     closeModal(true);
@@ -102,12 +249,20 @@
     setSaveState('กำลังตรวจสอบเซสชัน…', 'dirty');
   }
 
+  let crossTabValidationGeneration = 0;
   async function revalidateAfterCrossTab() {
     if (!client) return;
-    hideForCrossTab();
+    const request = ++crossTabValidationGeneration;
+    const before = trustedState.accountId === null ? null : `${trustedState.accountId}|${trustedState.role}|${trustedState.permissionScope}`;
     const { data } = await client.auth.getSession();
-    await applySession(data.session, { showGate: false });
-    if (!data.session) showAuth('session_expired');
+    if (request !== crossTabValidationGeneration) return;
+    const verified = await applySession(data.session, { showGate: false });
+    const after = trustedState.accountId === null ? null : `${trustedState.accountId}|${trustedState.role}|${trustedState.permissionScope}`;
+    if (!verified || before !== after) {
+      workspaceRemove();
+      hideForCrossTab();
+      if (!data.session) showAuth('session_expired');
+    }
   }
 
   function installCrossTabInvalidation() {
@@ -931,6 +1086,7 @@
     renderCompareCatalog();
     updateBaseCatalogSummary();
     updateCompareCatalogSummary();
+    workspaceScheduleSave();
   };
 
   function catalogItemSearchText(item) {
@@ -983,6 +1139,7 @@
     renderCompareCatalog();
     updateBaseCatalogSummary();
     updateCompareCatalogSummary();
+    workspaceScheduleSave();
     return { ready: true, rd03Count: rd03Items.length, rd05Count: rd05Items.length, maxiCount: maxiItems.length };
   };
 
@@ -1748,6 +1905,7 @@
 
   async function applySession(session, { showGate = true } = {}) {
     const previousUser = currentUser;
+    const previousProfile = currentProfile;
     currentUser = session?.user || null;
     currentProfile = null;
     currentProjectId = null;
@@ -1770,6 +1928,11 @@
         return false;
       }
     }
+    const sessionTupleChanged = previousUser?.id !== currentUser?.id
+      || previousProfile?.role !== currentProfile?.role
+      || JSON.stringify(previousProfile?.permissions || {}) !== JSON.stringify(currentProfile?.permissions || {});
+    if (previousUser && sessionTupleChanged) workspaceRemove();
+    if (sessionTupleChanged) workspaceBinding = null;
     trustedSync(currentUser, currentProfile, currentUser ? 'session_verified' : 'session_revoked');
     updateAccountUI();
     setSaveState(currentUser ? 'Cloud พร้อมใช้งาน' : 'กรุณาเข้าสู่ระบบ', currentUser ? 'saved' : 'dirty');
@@ -1886,6 +2049,15 @@
   window.addEventListener('permissionout:maxi-map-status-changed', markDirty);
   ['threshold','interval','polesPerKm','rateB','surchargePct','dedupeToggle'].forEach(id => document.getElementById(id)?.addEventListener('change', markDirty));
   document.querySelectorAll('.categoryFilter,input[name="reportOverlapMode"]').forEach(input => input.addEventListener('change', markDirty));
+  document.addEventListener('change', event => {
+    if (workspaceHydrating || workspaceResetting) return;
+    const target = event.target;
+    if (target.matches('.catalog-role-choice input, #quickPeaRegion input, #quickUseRd03, #quickUseRd05, #quickUseMaxi, #peaRegionFilter input, #provinceFilter, #peaOfficeFilter, .statusFilter, .overlapFilter, .categoryFilter, .cableStatusOption, input[name="reportOverlapMode"], #threshold, #interval, #polesPerKm, #rateB, #surchargePct, #dedupeToggle')) workspaceScheduleSave();
+  });
+  document.addEventListener('input', event => {
+    if (!workspaceHydrating && event.target.matches('#threshold, #interval, #polesPerKm, #rateB, #surchargePct')) workspaceScheduleSave();
+  });
+  window.addEventListener('pagehide', () => { clearTimeout(workspaceSaveTimer); workspaceSaveNow().catch(() => {}); });
   const debounceUi = (callback, delay = 140) => {
     let timer = 0;
     return (...args) => {
@@ -1909,28 +2081,33 @@
     for (const item of filteredBaseCatalogItems()) baseCatalogSelected.add(item.id);
     syncLogicalDatasetSelections();
     renderBaseCatalog(); updateBaseCatalogSummary();
+    workspaceScheduleSave();
   });
   document.getElementById('baseCatalogSelectCompare')?.addEventListener('click', () => {
     for (const item of filteredBaseCatalogItems()) peaCompareCatalogSelected.add(item.id);
     syncLogicalDatasetSelections();
     renderBaseCatalog(); updateBaseCatalogSummary();
+    workspaceScheduleSave();
   });
   document.getElementById('baseCatalogClear')?.addEventListener('click', () => {
     baseCatalogSelected.clear(); peaCompareCatalogSelected.clear(); syncLogicalDatasetSelections();
-    renderBaseCatalog(); updateBaseCatalogSummary();
+    renderBaseCatalog(); updateBaseCatalogSummary(); workspaceScheduleSave();
   });
   document.getElementById('compareCatalogSelectAll')?.addEventListener('click', () => {
     for (const item of filteredCompareCatalogItems()) compareCatalogSelected.add(item.id);
-    syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary();
+    syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary(); workspaceScheduleSave();
   });
   document.getElementById('compareCatalogSelectBase')?.addEventListener('click', () => {
     for (const item of filteredCompareCatalogItems()) ufmBaseCatalogSelected.add(item.id);
-    syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary();
+    syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary(); workspaceScheduleSave();
   });
   document.getElementById('compareCatalogClear')?.addEventListener('click', () => {
-    compareCatalogSelected.clear(); ufmBaseCatalogSelected.clear(); syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary();
+    compareCatalogSelected.clear(); ufmBaseCatalogSelected.clear(); syncCompareSelection(); renderCompareCatalog(); updateCompareCatalogSummary(); workspaceScheduleSave();
   });
   window.addEventListener('permissionout:cleared', () => {
+    workspaceRemove();
+    workspaceRestoreGeneration += 1;
+    workspaceSetStatus('ล้างข้อมูลแล้ว เลือกเขตเพื่อเริ่มใหม่');
     baseCatalogSelected.clear(); peaCompareCatalogSelected.clear();
     if (baseCatalogSearch) baseCatalogSearch.value = '';
     renderBaseCatalog(); updateBaseCatalogSummary();
@@ -1975,6 +2152,7 @@
       return;
     }
     markDirty();
+    workspaceScheduleSave();
     toast('วิเคราะห์เสร็จแล้ว พร้อมตรวจสอบและส่งออกข้อมูล', 'success');
   });
   window.addEventListener('online', () => toast('กลับมาออนไลน์แล้ว', 'success'));
@@ -2003,6 +2181,7 @@
       return;
     }
     await Promise.all([initializePeaLayers(), initializeBaseCatalog(), initializeCompareCatalog(), initializeBillingFormula()]);
+    if (currentUser) await workspaceRestore();
   }
   initialize().catch(error => { updateAccountUI(); toast(`เริ่มระบบ Cloud ไม่สำเร็จ: ${error.message}`, 'error'); });
   installCrossTabInvalidation();

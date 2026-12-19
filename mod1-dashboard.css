@@ -238,6 +238,8 @@ body.ux-enhanced .primary:hover{background:linear-gradient(135deg,#554edf,#403ab
   body.ux-enhanced.mod1-floating-workspace .leftCol>#setupCard,
   body.ux-enhanced.mod1-floating-workspace .leftCol>#billingCard{
     display:none;
+    width:min(390px,calc(100% - 28px));
+    height:auto;
     max-height:calc(100vh - 238px);
     overflow:auto;
     margin:0;
@@ -507,6 +509,13 @@ html[data-theme="dark"] .map-dataset-legend .dataset-color-legend-label{color:#e
 }
 
 @media(max-width:980px){
+  body.ux-enhanced.mod1-floating-workspace .leftCol>#setupCard,
+  body.ux-enhanced.mod1-floating-workspace .leftCol>#billingCard{
+    width:100%;
+    height:auto;
+    max-height:none;
+    overflow:visible;
+  }
   :root{--mod1-sidebar-width:78px;}
   .mod1-sidebar-brand{justify-content:center;padding:0;}
   .mod1-sidebar-brand>span:last-child,.mod1-sidebar-nav p,.mod1-sidebar-nav a>span:not(.mod1-sidebar-arrow),.mod1-sidebar-footer>span:last-child,.mod1-sidebar-arrow{display:none;}
@@ -521,7 +530,7 @@ html[data-theme="dark"] .map-dataset-legend .dataset-color-legend-label{color:#e
   .app-shellbar{margin-left:0;height:64px;}
   .mod1-page-heading{display:none;}
   body.ux-enhanced .container{margin-left:0;padding:10px 12px 88px;}
-  .workflow-nav{top:74px;overflow-x:auto;}
+  .workflow-nav{top:74px;width:100%;max-width:100%;box-sizing:border-box;overflow-x:auto;}
   .workflow-nav::before{display:none;}
   .workflow-step{min-width:155px;}
   body.has-analysis.ux-enhanced .container{padding-top:104px;}
