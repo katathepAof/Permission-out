@@ -5435,30 +5435,51 @@ function exportFilterSignature() {
     mode: exportIncludesPeaDetails()
   });
 }
+function exportGuardRevisionSnapshot() {
+  const trusted = window.permissionOutTrusted?.snapshot?.();
+  const eligibility = window.permissionOutExportEligibility?.() || {};
+  return Object.freeze({
+    analysis: analysisRunRevision,
+    summary: Object.freeze({
+      source: filteredSummarySourceRevision,
+      input: filteredSummaryInputRevision,
+      filter: filteredSummaryFilterRevision
+    }),
+    epoch: trusted?.authEpoch ?? eligibility.authEpoch ?? null
+  });
+}
 function createExportGuard(options) {
   const owner = window.permissionOutTrusted?.begin?.({ kind: 'export', inputRevision: analysisRunRevision });
   return Object.freeze({
     owner,
     revision: exportSelectionRevision,
     filterSignature: exportFilterSignature(),
+    revisionState: exportGuardRevisionSnapshot(),
     options: Object.freeze({ ...(options || {}) }),
     eligibility: Object.freeze({ ...(window.permissionOutExportEligibility?.() || { eligible: true }) })
   });
 }
 function exportGuardIsValid(guard) {
   const eligibility = window.permissionOutExportEligibility?.() || { eligible: true };
+  const currentRevisionState = exportGuardRevisionSnapshot();
+  const frozenRevisionState = guard?.revisionState;
   return Boolean(guard && analysisQuality.complete && eligibility.eligible &&
     (!guard.owner || window.permissionOutTrusted?.matches?.(guard.owner)) &&
     guard.revision === exportSelectionRevision && guard.filterSignature === exportFilterSignature() &&
+    frozenRevisionState?.analysis === currentRevisionState.analysis &&
+    frozenRevisionState?.summary?.source === currentRevisionState.summary.source &&
+    frozenRevisionState?.summary?.input === currentRevisionState.summary.input &&
+    frozenRevisionState?.summary?.filter === currentRevisionState.summary.filter &&
+    frozenRevisionState?.epoch === currentRevisionState.epoch &&
     eligibility.authEpoch === guard.eligibility.authEpoch);
 }
 function downloadBlob(blob, filename, guard = null) {
+  const url = URL.createObjectURL(blob);
   if (guard && !exportGuardIsValid(guard)) {
-    if (blob && typeof blob.arrayBuffer === 'function') blob.arrayBuffer().catch(() => {});
+    URL.revokeObjectURL(url);
     setExportStatus('ข้อมูลหรือสิทธิ์เปลี่ยน กรุณาตรวจสอบก่อนส่งออกอีกครั้ง', 'error');
     return false;
   }
-  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -6100,9 +6121,9 @@ async function runExport(format, button, exporter, optionsConfirmed = false) {
   if (button) button.textContent = `กำลังสร้าง ${format}…`;
   setExportStatus(`กำลังเตรียม ${preview.itemCount.toLocaleString('th-TH')} รายการ กรุณารอสักครู่…`, 'busy');
   try {
+    const exportGuard = createExportGuard();
     const options = await requestExportTrimOptions(format);
     if (!options) { setExportStatus('ยกเลิกการส่งออกแล้ว'); return; }
-    const exportGuard = createExportGuard(options);
     const guardedOptions = { ...options, __exportGuard: exportGuard };
     const result = await exporter(guardedOptions);
     if (!result) {
