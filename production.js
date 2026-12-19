@@ -138,6 +138,18 @@
   const compareCatalogSelected = new Set();
   const ufmBaseCatalogSelected = new Set();
   const compareAnalysisCache = new Map();
+  function clearTrustedCatalogCaches() {
+    baseAnalysisCache.clear();
+    compareAnalysisCache.clear();
+    peaChunkCache.clear();
+    baseCatalogManifest = null;
+    baseCatalogIndex = new Map();
+    compareCatalogManifest = null;
+    compareCatalogIndex = new Map();
+    peaManifest = null;
+    peaLookupGrid = null;
+  }
+  window.addEventListener('permissionout:trusted-invalidated', clearTrustedCatalogCaches);
   // Keep catalog payload reads bounded so selected files finish without a request storm.
   const CATALOG_FETCH_CONCURRENCY = 3;
   let compareCatalogManifest = null;
@@ -599,7 +611,10 @@
 
   function fetchBaseAnalysis(item, owner = null) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
-    if (baseAnalysisCache.has(cacheKey)) return baseAnalysisCache.get(cacheKey);
+    if (baseAnalysisCache.has(cacheKey)) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
+      return baseAnalysisCache.get(cacheKey);
+    }
     const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(uihAssetUrl(item.analysisPath)).then(async response => {
       if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
@@ -607,7 +622,7 @@
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(stream).json();
     })).catch(error => {
-      baseAnalysisCache.delete(cacheKey);
+      if (baseAnalysisCache.get(cacheKey) === request) baseAnalysisCache.delete(cacheKey);
       throw error;
     });
     baseAnalysisCache.set(cacheKey, request);
@@ -634,12 +649,15 @@
       updateBaseCatalogSummary(`PEA ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
     } catch (error) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
       updateBaseCatalogSummary('อ่านข้อมูล optimized ไม่สำเร็จ');
       toast(`อ่านข้อมูลฐานไม่สำเร็จ: ${error.message}`, 'error');
       throw error;
     } finally {
-      box?.classList.remove('is-loading');
-      baseCatalogList?.setAttribute('aria-busy', 'false');
+      if (!owner || window.permissionOutTrusted?.matches(owner)) {
+        box?.classList.remove('is-loading');
+        baseCatalogList?.setAttribute('aria-busy', 'false');
+      }
     }
   }
 
@@ -670,6 +688,7 @@
       updateBaseCatalogSummary();
       setDatasetHealth(peaDatasetStatus, `${manifest.fileCount.toLocaleString('th-TH')} ชุด`, 'ready');
     } catch (error) {
+      if (!window.permissionOutTrusted?.matches(owner)) return;
       baseCatalogList.innerHTML = '<div class="base-catalog-empty">โหลดรายการไฟล์ไม่สำเร็จ</div>';
       updateBaseCatalogSummary('เชื่อมต่อคลังไฟล์ไม่ได้');
       setDatasetHealth(peaDatasetStatus, 'เชื่อมต่อไม่ได้', 'error');
@@ -747,7 +766,10 @@
 
   function fetchCompareAnalysis(item, owner = null) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
-    if (compareAnalysisCache.has(cacheKey)) return compareAnalysisCache.get(cacheKey);
+    if (compareAnalysisCache.has(cacheKey)) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
+      return compareAnalysisCache.get(cacheKey);
+    }
     const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(ufmAssetUrl(item.analysisPath)).then(async response => {
       if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
@@ -755,7 +777,7 @@
       const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
       return new Response(stream).json();
     })).catch(error => {
-      compareAnalysisCache.delete(cacheKey);
+      if (compareAnalysisCache.get(cacheKey) === request) compareAnalysisCache.delete(cacheKey);
       throw error;
     });
     compareAnalysisCache.set(cacheKey, request);
@@ -780,12 +802,15 @@
       updateCompareCatalogSummary(`UFM ฝั่ง${roleLabel}พร้อมวิเคราะห์ ${lines.length.toLocaleString('th-TH')} เส้น`);
       return lines;
     } catch (error) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return [];
       updateCompareCatalogSummary('อ่านข้อมูล optimized ไม่สำเร็จ');
       toast(`อ่านข้อมูลเปรียบเทียบไม่สำเร็จ: ${error.message}`, 'error');
       throw error;
     } finally {
-      box?.classList.remove('is-loading');
-      compareCatalogList?.setAttribute('aria-busy', 'false');
+      if (!owner || window.permissionOutTrusted?.matches(owner)) {
+        box?.classList.remove('is-loading');
+        compareCatalogList?.setAttribute('aria-busy', 'false');
+      }
     }
   }
 
@@ -893,6 +918,7 @@
       updateCompareCatalogSummary();
       setDatasetHealth(ufmDatasetStatus, `${manifest.fileCount.toLocaleString('th-TH')} ชุด`, 'ready');
     } catch (error) {
+      if (!window.permissionOutTrusted?.matches(owner)) return;
       compareCatalogList.innerHTML = '<div class="base-catalog-empty">โหลดรายการไฟล์ไม่สำเร็จ</div>';
       updateCompareCatalogSummary('เชื่อมต่อคลังไฟล์ไม่ได้');
       setDatasetHealth(ufmDatasetStatus, 'เชื่อมต่อไม่ได้', 'error');
@@ -962,7 +988,10 @@
   }
 
   async function fetchPeaChunk(path, owner = null) {
-    if (peaChunkCache.has(path)) return peaChunkCache.get(path);
+    if (peaChunkCache.has(path)) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return Promise.reject(new Error('ข้อมูลพื้นที่ถูกแทนที่'));
+      return peaChunkCache.get(path);
+    }
     const promise = authenticatedFetch(peaAssetUrl(path)).then(async response => {
       if (owner && !window.permissionOutTrusted?.matches(owner)) throw new Error('ข้อมูลพื้นที่ถูกแทนที่');
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -970,7 +999,10 @@
     });
     peaChunkCache.set(path, promise);
     try { return await promise; }
-    catch (error) { peaChunkCache.delete(path); throw error; }
+    catch (error) {
+      if (peaChunkCache.get(path) === promise) peaChunkCache.delete(path);
+      throw error;
+    }
   }
 
   function peaGridKey(lon, lat) {
@@ -1068,7 +1100,9 @@
   }
 
   async function resolvePeaAreasForSegments(segments, onProgress = null) {
-    if (!peaManifest) await initializePeaLayers();
+    const owner = window.permissionOutTrusted?.begin({ kind: 'pea-resolve' });
+    if (!peaManifest) await initializePeaLayers(owner);
+    if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
     if (!peaManifest) throw new Error('PEA area manifest is unavailable');
     // An empty array may have been created by an older fast-export fallback.
     // Only trust results that this resolver has explicitly completed.
@@ -1081,11 +1115,13 @@
         samples: segmentSamplePoints(segment).map(point => ({ point, candidates: peaCandidatesForPoint(point) }))
       }));
       const chunkPaths = [...new Set(jobs.flatMap(job => job.samples.flatMap(sample => sample.candidates.map(item => item.chunk))))];
-      const chunks = await mapWithConcurrency(chunkPaths, 4, fetchPeaChunk);
+      const chunks = await mapWithConcurrency(chunkPaths, 4, path => fetchPeaChunk(path, owner));
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
       const featureById = new Map(chunks.flatMap(chunk => chunk.features || []).map(feature => [
         String(feature.id || feature.properties?.pea_id), feature
       ]));
       for (const job of jobs) {
+        if (owner && !window.permissionOutTrusted?.matches(owner)) return { resolvedSegments: 0, cachedChunks: peaChunkCache.size };
         const matches = new Map();
         for (const sample of job.samples) {
           for (const item of sample.candidates) {
@@ -1210,14 +1246,17 @@
   };
   window.addEventListener('permissionout:cleared', () => window.permissionOutShowPeaOffice(''));
 
-  async function initializePeaLayers() {
+  async function initializePeaLayers(existingOwner = null) {
+    const owner = existingOwner || window.permissionOutTrusted?.begin({ kind: 'pea-manifest' });
     if (!peaLayerTrigger || !cfg.supabaseUrl) return;
     peaLayerTrigger.disabled = true;
     updatePeaSummary('กำลังโหลดรายการจาก Supabase…');
     try {
       const response = await authenticatedFetch(peaAssetUrl('manifest.json'));
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
       peaManifest = await response.json();
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
       buildPeaLookupGrid();
       peaLayerTypes.innerHTML = '';
       for (const [type, count] of Object.entries(peaManifest.typeCounts || {})) {
@@ -1230,8 +1269,11 @@
       renderPeaOptions(); updatePeaSummary();
       if (activePeaSelection().size) schedulePeaMapUpdate();
     } catch (error) {
+      if (owner && !window.permissionOutTrusted?.matches(owner)) return;
       updatePeaSummary(`โหลดรายการไม่สำเร็จ: ${error.message}`);
-    } finally { peaLayerTrigger.disabled = false; }
+    } finally {
+      if (!owner || window.permissionOutTrusted?.matches(owner)) peaLayerTrigger.disabled = false;
+    }
   }
 
   async function initializeBillingFormula() {
