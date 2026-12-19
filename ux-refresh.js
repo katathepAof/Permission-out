@@ -19,6 +19,7 @@
   const reportCard = q('#reportCard');
   const reportTable = q('table.report');
   const reportBody = q('#reportBody');
+  const mobileMedia = window.matchMedia('(max-width: 767px)');
   const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const scrollBehavior = () => prefersReducedMotion.matches ? 'auto' : 'smooth';
   prefersReducedMotion.addEventListener?.('change', event => body.classList.toggle('reduce-motion-active', event.matches));
