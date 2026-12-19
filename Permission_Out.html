@@ -6353,6 +6353,7 @@ document.querySelectorAll('input[name="reportOverlapMode"]').forEach(input => {
 });
 
 function clearAll() {
+  window.permissionOutWorkspaceReset?.begin();
   window.permissionOutTransientAnalysis = false;
   if (externalCalcFiles) externalCalcFiles.value = '';
   const externalCalcButton = document.getElementById('externalCalcBtn');
@@ -6381,7 +6382,14 @@ function clearAll() {
   aggregateResultMode = false;
   maxiMapStatuses = null;
   renderDatasetColorLegend([]);
-  document.querySelectorAll('.categoryFilter').forEach(input => { input.checked = true; });
+  document.querySelectorAll('.categoryFilter,.statusFilter,.overlapFilter').forEach(input => { input.checked = true; });
+  document.querySelectorAll('input[name="reportOverlapMode"]').forEach(input => { input.checked = input.value === 'keep'; });
+  const dedupeToggle = document.getElementById('dedupeToggle');
+  if (dedupeToggle) dedupeToggle.checked = false;
+  document.getElementById('quickUseRd03') && (document.getElementById('quickUseRd03').checked = true);
+  document.getElementById('quickUseRd05') && (document.getElementById('quickUseRd05').checked = false);
+  document.getElementById('quickUseMaxi') && (document.getElementById('quickUseMaxi').checked = true);
+  setSelectedPeaRegions('quickPeaRegion', []);
 
   // Reset map
   if (coordMarker && map) { try { map.removeLayer(coordMarker); } catch (e) { /* ignore */ } coordMarker = null; }
@@ -6409,8 +6417,7 @@ function clearAll() {
 
   buildReportTable();
   recomputeAll();
-  const regionSel = document.getElementById('peaRegionFilter');
-  if (regionSel) regionSel.value = '';
+  setSelectedPeaRegions('peaRegionFilter', []);
   const provSel = document.getElementById('provinceFilter');
   if (provSel) {
     provSel.innerHTML = '<option value="">ทุกจังหวัดในเขต</option>';
