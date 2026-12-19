@@ -78,6 +78,7 @@
   async function revalidateAfterCrossTab() {
     if (!client) return;
     rememberTransientState();
+    invalidateSiteSave();
     clearLoadedSiteState({ clearRestore: false });
     setHealth('กำลังตรวจสอบเซสชัน…');
     setLoading(false);
@@ -1045,6 +1046,7 @@
 
   async function loadSites(force = false) {
     if (!state.user || state.loading || (state.loaded && !force)) return;
+    invalidateSiteSave();
     state.loading = true;
     const requestId = loadRequestId();
     state.loadRequestId = requestId;
@@ -1936,6 +1938,7 @@
             remarkNotificationError = error;
           }
         }
+        if (!saveIsCurrent()) return;
         const updatedSite = featureToSite(result.site);
         updatedSite.sourceProperties = { ...site.sourceProperties, ...updatedSite.sourceProperties };
         Object.assign(site, updatedSite);
@@ -2459,16 +2462,18 @@
     Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
     window.clearTimeout(filterRenderTimer);
     filterRenderTimer = 0;
-    if (invalidateSave) {
-      siteSaveGeneration += 1;
-      siteSaveUnknown = false;
-    }
+    if (invalidateSave) invalidateSiteSave({ resetUnknown: true });
     if (clearRestore) {
       documentRestore.restored = false;
       documentRestore.viewMode = null;
       documentRestore.search = '';
       documentRestore.filters = null;
     }
+  }
+
+  function invalidateSiteSave({ resetUnknown = false } = {}) {
+    siteSaveGeneration += 1;
+    if (resetUnknown) siteSaveUnknown = false;
   }
 
   function rememberTransientState() {
