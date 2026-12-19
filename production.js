@@ -13,6 +13,7 @@
     }
   }) : null;
   const LOCAL_KEY = 'permission-out.projects.v2';
+  const EPOCH_SIGNAL_KEY = 'permission-out:auth-epoch-signal';
   const trustedState = {
     authEpoch: 0, accountId: null, role: null, permissionScope: '',
     requestId: 0, inputRevision: 0, filterRevision: 0, owners: new Map()
@@ -88,6 +89,52 @@
     window.dispatchEvent(new CustomEvent('permissionout:cleared', { detail: { reason } }));
     return cleared;
   }
+
+  function hideForCrossTab() {
+    clearAll();
+    closeModal(true);
+    currentUser = null;
+    currentProfile = null;
+    saveInFlight = false;
+    saveUnknown = false;
+    trustedSync(null, null, 'cross_tab_invalidated');
+    updateAccountUI();
+    setSaveState('กำลังตรวจสอบเซสชัน…', 'dirty');
+  }
+
+  async function revalidateAfterCrossTab() {
+    if (!client) return;
+    hideForCrossTab();
+    const { data } = await client.auth.getSession();
+    await applySession(data.session, { showGate: false });
+    if (!data.session) showAuth('session_expired');
+  }
+
+  function installCrossTabInvalidation() {
+    const onSignal = event => {
+      if (event.key === EPOCH_SIGNAL_KEY && event.newValue) revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+    };
+    window.addEventListener('storage', onSignal);
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('permission-out-auth');
+      channel.addEventListener('message', event => {
+        if (event.data && typeof event.data.epoch === 'string') revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+      });
+    }
+    const revalidate = () => revalidateAfterCrossTab().catch(() => {});
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('pageshow', revalidate);
+  }
+
+  function broadcastEpochSignal() {
+    const epoch = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    try { window.localStorage.setItem(EPOCH_SIGNAL_KEY, epoch); } catch { /* storage may be unavailable */ }
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('permission-out-auth');
+      channel.postMessage({ epoch });
+      channel.close();
+    }
+  }
   const titleInput = document.getElementById('projectTitle');
   const saveState = document.getElementById('saveState');
   const peaDatasetStatus = document.getElementById('peaDatasetStatus');
@@ -97,6 +144,8 @@
   let currentProjectId = null;
   let dirty = false;
   let autoSaveTimer = null;
+  let saveInFlight = false;
+  let saveUnknown = false;
   const MODULE_KEYS = ['mod1', 'mod2'];
   const peaLayerTrigger = document.getElementById('peaLayerTrigger');
   const peaLayerPanel = document.getElementById('peaLayerPanel');
@@ -221,10 +270,17 @@
   toastStack.className = 'toast-stack';
   document.body.appendChild(toastStack);
 
-  function toast(message, type = '') {
+  function toast(message, type = '', actionLabel = '', action = null) {
     const el = document.createElement('div');
     el.className = `app-toast ${type}`.trim();
     el.textContent = message;
+    if (actionLabel && typeof action === 'function') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = actionLabel;
+      button.addEventListener('click', action, { once: true });
+      el.appendChild(button);
+    }
     toastStack.appendChild(el);
     setTimeout(() => el.remove(), 3600);
   }
@@ -1320,6 +1376,7 @@
   function closeModal(force = false) {
     if (modalLocked && !force) return;
     if (!force && dirty && !window.confirm('ยังไม่ได้บันทึก หากออกตอนนี้ การแก้ไขจะหาย')) return;
+    if (force) markClean();
     const returnFocusId = modalRoot.querySelector('[data-return-focus]')?.getAttribute('data-return-focus');
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
@@ -1474,6 +1531,11 @@
   }
 
   async function saveProject(silent = false) {
+    if (saveUnknown) {
+      if (!silent) toast('ยังยืนยันผลบันทึกไม่ได้ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ', 'error', 'ตรวจสอบรายการ', showProjects);
+      return;
+    }
+    if (saveInFlight) return;
     if (window.permissionOutTransientAnalysis) {
       if (!silent) toast('ผลคำนวณจากไฟล์ภายนอกเป็นข้อมูลชั่วคราวและไม่สามารถบันทึกเข้าระบบได้', 'error');
       return;
@@ -1487,6 +1549,7 @@
       return;
     }
     const name = titleInput?.value.trim() || 'MOD 1';
+    saveInFlight = true;
     setSaveState('กำลังบันทึก…', 'saving');
     try {
       const data = snapshot();
@@ -1499,7 +1562,9 @@
         if (response.error) throw response.error;
         currentProjectId = response.data.id;
         const historyResponse = await client.from('analysis_runs').insert({ project_id: currentProjectId, owner_id: currentUser.id, summary, settings: data.settings });
-        if (historyResponse.error) console.warn('Analysis history was not recorded:', historyResponse.error.message);
+        if (historyResponse.error) {
+          toast('บันทึกโครงการแล้ว แต่บันทึกประวัติไม่สำเร็จ', 'error');
+        }
       } else {
         const items = localProjects();
         const id = currentProjectId || (crypto.randomUUID ? crypto.randomUUID() : `local-${Date.now()}`);
@@ -1510,11 +1575,25 @@
         currentProjectId = id;
       }
       markClean();
+      saveUnknown = false;
       setSaveState('บันทึกแล้ว', 'saved');
       if (!silent) toast(cloudEnabled && currentUser ? 'บันทึกขึ้น Cloud แล้ว' : 'บันทึกในอุปกรณ์แล้ว', 'success');
     } catch (error) {
-      setSaveState('บันทึกไม่สำเร็จ', 'dirty');
-      if (!silent) toast(`บันทึกไม่สำเร็จ: ${error.message}`, 'error');
+      const unknown = (!error?.status && !error?.code) || error.status >= 500 || error.name === 'TypeError';
+      if (unknown) {
+        saveUnknown = true;
+        setSaveState('ยังยืนยันผลบันทึกไม่ได้', 'dirty');
+        if (!silent) toast('ยังยืนยันผลบันทึกไม่ได้ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ', 'error', 'ตรวจสอบรายการ', showProjects);
+      } else if (error?.status === 409 || error?.code === 'conflict') {
+        setSaveState('ข้อมูลเปลี่ยนโดยผู้อื่น', 'dirty');
+        if (!silent) toast('ข้อมูลเปลี่ยนโดยผู้อื่น กรุณาตรวจสอบก่อนแก้ไขต่อ', 'error');
+      } else {
+        setSaveState('บันทึกไม่สำเร็จ', 'dirty');
+        if (!silent) toast('บันทึกไม่สำเร็จ ข้อมูลยังอยู่ ลองอีกครั้งได้', 'error');
+      }
+    } finally {
+      saveInFlight = false;
+      if (!saveUnknown) setSaveState(saveState?.textContent || 'พร้อมใช้งาน', saveState?.className?.includes('saved') ? 'saved' : 'dirty');
     }
   }
 
@@ -1741,6 +1820,7 @@
       try {
         await client.auth.signOut();
       } finally {
+        broadcastEpochSignal();
         clearUiStorage('sign_out');
         closeModal(true);
         toast('ออกจากระบบแล้ว');
@@ -1765,7 +1845,7 @@
 
   function newProject() {
     if (dirty && !confirm('มีการเปลี่ยนแปลงที่ยังไม่บันทึก ต้องการเริ่มงานใหม่หรือไม่?')) return;
-    clearAll(); currentProjectId = null; markClean();
+    clearAll(); currentProjectId = null; saveUnknown = false; markClean();
     if (titleInput) titleInput.value = `MOD 1 ${new Date().toLocaleDateString('th-TH')}`;
     setSaveState('พร้อมใช้งาน'); toast('สร้างพื้นที่งานใหม่แล้ว');
   }
@@ -1893,6 +1973,7 @@
     await Promise.all([initializePeaLayers(), initializeBaseCatalog(), initializeCompareCatalog(), initializeBillingFormula()]);
   }
   initialize().catch(error => { updateAccountUI(); toast(`เริ่มระบบ Cloud ไม่สำเร็จ: ${error.message}`, 'error'); });
+  installCrossTabInvalidation();
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     window.addEventListener('load', () => navigator.serviceWorker.register('/sw.js').catch(() => {}));
   }

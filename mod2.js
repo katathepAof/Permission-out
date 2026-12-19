@@ -16,9 +16,12 @@
   const COMMENT_NOTIFICATIONS_KEY = 'permission-out.mod2.comments.lastSeenAt';
   const MAP_FOCUS_KEY = 'permission-out.mod2.mapFocus';
   const PROJECTS_KEY = 'permission-out.projects.v2';
+  const EPOCH_SIGNAL_KEY = 'permission-out:auth-epoch-signal';
   let modalDirty = false;
   let filterRenderTimer = 0;
   let areaOptionsSignature = '';
+  let siteSaveInFlight = false;
+  let siteSaveUnknown = false;
 
   function clearUiStorage(reason) {
     invalidateSearchIndex();
@@ -36,6 +39,44 @@
     }
     console.info('[permission-out] cleared UI storage', { reason, cleared, preserved: PROJECTS_KEY });
     return cleared;
+  }
+
+  async function revalidateAfterCrossTab() {
+    if (!client) return;
+    clearLoadedSiteState();
+    state.user = null;
+    state.profile = null;
+    updateAccountUi();
+    setHealth('กำลังตรวจสอบเซสชัน…');
+    setLoading(false);
+    const { data } = await client.auth.getSession();
+    await applySession(data.session, { showGate: false, reloadData: Boolean(data.session) });
+    if (!data.session) showAuth('session_expired');
+  }
+
+  function installCrossTabInvalidation() {
+    window.addEventListener('storage', event => {
+      if (event.key === EPOCH_SIGNAL_KEY && event.newValue) revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+    });
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('permission-out-auth');
+      channel.addEventListener('message', event => {
+        if (event.data && typeof event.data.epoch === 'string') revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+      });
+    }
+    const revalidate = () => revalidateAfterCrossTab().catch(() => {});
+    window.addEventListener('focus', revalidate);
+    window.addEventListener('pageshow', revalidate);
+  }
+
+  function broadcastEpochSignal() {
+    const epoch = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    try { window.localStorage.setItem(EPOCH_SIGNAL_KEY, epoch); } catch { /* storage may be unavailable */ }
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('permission-out-auth');
+      channel.postMessage({ epoch });
+      channel.close();
+    }
   }
 
   const state = {
@@ -63,6 +104,7 @@
     filterOptionsCache: new Map(),
     commentLastSeenAt: localStorage.getItem(COMMENT_NOTIFICATIONS_KEY) || ''
   };
+  const documentRestore = { restored: false, viewMode: null, search: '', filters: null, suggestion: [], draft: null, history: [] };
 
   function loadRequestId() {
     return ++state.loadRevision;
@@ -279,10 +321,17 @@
     })[character]);
   }
 
-  function toast(message, type = '') {
+  function toast(message, type = '', actionLabel = '', action = null) {
     const item = document.createElement('div');
     item.className = `mod2-toast${type ? ` is-${type}` : ''}`;
     item.textContent = message;
+    if (actionLabel && typeof action === 'function') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = actionLabel;
+      button.addEventListener('click', action, { once: true });
+      item.appendChild(button);
+    }
     elements.toastRegion.appendChild(item);
     window.setTimeout(() => item.remove(), 4200);
   }
@@ -505,6 +554,7 @@
       try {
         await client.auth.signOut();
       } finally {
+        broadcastEpochSignal();
         clearUiStorage('sign_out');
         closeModal(true);
         showAuth();
@@ -1798,8 +1848,17 @@
     content.addEventListener('submit', async event => {
       event.preventDefault();
       if (!content.reportValidity()) return;
+      if (siteSaveUnknown) {
+        toast('ยังยืนยันผลบันทึกไม่ได้ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ', 'error', 'ตรวจสอบรายการ', () => {
+          closeModal(true);
+          elements.mapSiteSearch?.focus();
+        });
+        return;
+      }
+      if (siteSaveInFlight) return;
       const button = content.querySelector('button');
       button.disabled = true;
+      siteSaveInFlight = true;
       const payload = Object.fromEntries(new FormData(content));
       payload.latitude = Number(payload.latitude);
       payload.longitude = Number(payload.longitude);
@@ -1831,13 +1890,26 @@
         applyFilters(false);
         await loadCommentNotifications({ silent: true }).catch(() => {});
         if (remarkNotificationError) {
-          toast(`บันทึกข้อมูลไซต์แล้ว แต่สร้างแจ้งเตือนไม่สำเร็จ: ${remarkNotificationError.message}`, 'error');
+          toast('บันทึกไซต์แล้ว แต่ส่งแจ้งเตือนไม่สำเร็จ', 'error');
         } else {
           toast(remark ? 'บันทึกข้อมูลไซต์และความคิดเห็นแล้ว' : 'บันทึกข้อมูลไซต์แล้ว', 'success');
         }
       } catch (error) {
-        toast(error.message, 'error');
+        const unknown = !error?.status || error.status >= 500 || error.name === 'TypeError';
+        if (unknown) {
+          siteSaveUnknown = true;
+          toast('ยังยืนยันผลบันทึกไม่ได้ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ', 'error', 'ตรวจสอบรายการ', () => {
+            closeModal(true);
+            elements.mapSiteSearch?.focus();
+          });
+        } else if (error?.status === 409 || error?.code === 'conflict') {
+          toast('ข้อมูลเปลี่ยนโดยผู้อื่น กรุณาตรวจสอบก่อนแก้ไขต่อ', 'error');
+        } else {
+          toast('บันทึกไม่สำเร็จ ข้อมูลยังอยู่ ลองอีกครั้งได้', 'error');
+        }
         button.disabled = false;
+      } finally {
+        siteSaveInFlight = false;
       }
     });
     content.addEventListener('input', markModalDirty);
@@ -2329,6 +2401,32 @@
     Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
     window.clearTimeout(filterRenderTimer);
     filterRenderTimer = 0;
+    siteSaveInFlight = false;
+    siteSaveUnknown = false;
+    documentRestore.restored = false;
+    documentRestore.viewMode = null;
+    documentRestore.search = '';
+    documentRestore.filters = null;
+    documentRestore.suggestion = [];
+  }
+
+  function rememberTransientState() {
+    documentRestore.viewMode = state.viewMode;
+    documentRestore.search = elements.mapSiteSearch?.value || '';
+    documentRestore.filters = Object.fromEntries(Object.entries(filterElements).map(([key, select]) => [key, [...select.selectedOptions].map(option => option.value)]));
+    documentRestore.suggestion = [...state.searchSuggestions];
+  }
+
+  function restoreTransientStateOnce() {
+    if (documentRestore.restored || !state.loaded || !state.user) return;
+    documentRestore.restored = true;
+    for (const [key, values] of Object.entries(documentRestore.filters || {})) {
+      const select = filterElements[key];
+      if (select) [...select.options].forEach(option => { option.selected = values.includes(option.value); });
+    }
+    if (elements.mapSiteSearch) elements.mapSiteSearch.value = documentRestore.search;
+    if (documentRestore.viewMode) setViewMode(documentRestore.viewMode, false);
+    applyFilters(false);
   }
 
   function profileScopeKey(profile) {
@@ -2378,6 +2476,7 @@
       return false;
     }
     if (reloadData || !state.loaded) await loadSites(reloadData);
+    restoreTransientStateOnce();
     await loadCommentNotifications().catch(() => {});
     scheduleCommentNotifications();
     return true;
@@ -2385,6 +2484,7 @@
 
   for (const select of Object.values(filterElements)) {
     select.addEventListener('change', () => {
+      rememberTransientState();
       populateFilters();
       applyFilters(true);
       if (select === filterElements.area && selectedValues(filterElements.area).size) setViewMode('sites', false);
@@ -2416,6 +2516,7 @@
 
   elements.showMaxiRoutes?.addEventListener('change', syncMod1RouteLayers);
   elements.showRd03Routes?.addEventListener('change', syncMod1RouteLayers);
+  elements.mapSiteSearch?.addEventListener('input', rememberTransientState);
 
   function setOutputMenuExpanded(expanded) {
     const isExpanded = Boolean(expanded);
@@ -2440,6 +2541,7 @@
     renderMap();
     renderLegend();
     if (nextMode === 'overview') map.flyToBounds(THAILAND_BOUNDS, { padding: [42, 42], maxZoom: 6, duration: .45 });
+    rememberTransientState();
     recordPerfPhase('setViewMode', startedAt, { viewMode: nextMode });
   }
 
@@ -2714,4 +2816,5 @@
       toast(error.message, 'error');
     });
   });
+  installCrossTabInvalidation();
 })();

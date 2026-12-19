@@ -14,6 +14,17 @@
     : null;
   const OWNER_KEY = 'permission-out.auth.owner';
   const PROJECTS_KEY = 'permission-out.projects.v2';
+  const EPOCH_SIGNAL_KEY = 'permission-out:auth-epoch-signal';
+
+  function broadcastEpochSignal() {
+    const epoch = crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
+    try { window.localStorage.setItem(EPOCH_SIGNAL_KEY, epoch); } catch { /* storage may be unavailable */ }
+    if ('BroadcastChannel' in window) {
+      const channel = new BroadcastChannel('permission-out-auth');
+      channel.postMessage({ epoch });
+      channel.close();
+    }
+  }
 
   function clearUiStorage(reason) {
     const cleared = [];
@@ -161,6 +172,7 @@
       const previousOwner = window.localStorage.getItem(OWNER_KEY) || window.sessionStorage.getItem(OWNER_KEY);
       if (previousOwner !== data.session.user.id) clearUiStorage('account_switch');
       window.localStorage.setItem(OWNER_KEY, data.session.user.id);
+      broadcastEpochSignal();
       const continued = await continueToWorkspace(data.session);
       if (!continued) {
         elements.submit.disabled = false;
