@@ -1,4 +1,4 @@
-const CACHE = 'permission-out-v142-admin-data-a11y';
+const CACHE = 'permission-out-v143-auth-login-fix';
 const CORE = ['/', '/mod2/', '/login/', '/production.css?v=20260723-modules', '/production.js?v=20261106-maxi-map-status', '/pea-hierarchy.js?v=20260801-kml-folder-tree', '/admin-users.css?v=20261217-super-user-merge', '/admin-users.js?v=20261217-super-user-merge', '/admin-data.css?v=20261217-admin-data-v2', '/admin-data.js?v=20261217-admin-data-v2', '/ux-refresh.css?v=20261106-stack-map-tools', '/ux-refresh.js?v=20261106-electricity-area-menu', '/mod1-dashboard.css?v=20261106-sidebar-toggle', '/app-theme.css?v=20260807-thailand-overview', '/mod2.css?v=20260909-map-detail-drawers', '/mod2.js?v=20260910-remark-notifications-v2', '/app-theme.js?v=20260807-theme-review', '/login.css?v=20260909-mod1-theme', '/login.js?v=20260820-super-user', '/vendor/leaflet.css', '/vendor/leaflet.js', '/vendor/supabase.js', '/manifest.webmanifest', '/logo.svg'];
 
 self.addEventListener('install', event => {

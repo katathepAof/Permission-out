@@ -241,7 +241,11 @@
       return;
     }
     const reason = params.get('reason');
-    if (reason === 'session_expired') elements.error.textContent = 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่';
+    if (reason === 'session_expired') {
+      let detail = '';
+      try { detail = window.sessionStorage.getItem('permission-out:auth-error') || ''; } catch { /* ignore */ }
+      elements.error.textContent = detail ? `เข้าสู่ระบบไม่สำเร็จ: ${detail}` : 'เซสชันหมดอายุ กรุณาเข้าสู่ระบบใหม่';
+    }
     if (reason === 'access_denied') elements.error.textContent = 'บัญชีนี้ไม่มีสิทธิ์เข้าโมดูลที่ร้องขอ';
     const { data } = await client.auth.getSession();
     if (data.session) await continueToWorkspace(data.session);

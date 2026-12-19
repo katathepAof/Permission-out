@@ -2000,10 +2000,10 @@
       .select('id,display_name,organization,role,is_active,permissions')
       .eq('id', authUser.id)
       .maybeSingle();
-    if (result.error && (result.error.code === '42703' || /role|is_active/i.test(result.error.message || ''))) {
+    if (result.error && (result.error.code === '42703' || /role|is_active|permissions/i.test(result.error.message || ''))) {
       result = await client
         .from('profiles')
-        .select('id,display_name,organization')
+        .select('id,display_name,organization,role,is_active')
         .eq('id', authUser.id)
         .maybeSingle();
     }
@@ -2056,6 +2056,8 @@
       try {
         await loadCurrentProfile(currentUser);
       } catch (error) {
+        console.error('[permission-out] loadCurrentProfile failed:', error);
+        try { window.sessionStorage.setItem('permission-out:auth-error', String(error?.message || error).slice(0, 300)); } catch { /* ignore */ }
         try {
           await client.auth.signOut();
         } finally {
@@ -2065,7 +2067,7 @@
           trustedSync(null, null, 'profile_access_denied');
           updateAccountUI();
           setSaveState('ไม่สามารถเข้าสู่ระบบได้', 'dirty');
-          if (showGate) showAuth(error.message);
+          if (showGate) showAuth(error?.message || error);
         }
         return false;
       }
@@ -2085,7 +2087,10 @@
   function showAuth(initialError = '') {
     const target = new URL('/login/', location.origin);
     target.searchParams.set('returnTo', `${location.pathname}${location.search}`);
-    if (initialError) target.searchParams.set('reason', 'session_expired');
+    if (initialError) {
+      target.searchParams.set('reason', 'session_expired');
+      try { window.sessionStorage.setItem('permission-out:auth-error', String(initialError).slice(0, 300)); } catch { /* ignore */ }
+    }
     location.replace(target);
   }
 
