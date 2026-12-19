@@ -227,6 +227,32 @@
   window.permissionOutBillingFormula = DEFAULT_BILLING_FORMULA;
 
   const modalRoot = document.createElement('div');
+  const esc = window.permissionOutEscape || (() => {
+    const handled = Symbol('permissionOutEscape');
+    const rank = { auth: 100, dialog: 90, drawer: 80, popover: 75, panel: 70, map: 60 };
+    const visible = selector => Boolean(document.querySelector(selector));
+    const activeRank = () => {
+      if (visible('[data-auth-gate]:not([hidden]), #authGate:not([hidden])')) return rank.auth;
+      if (visible('.app-backdrop.is-open, #modalBackdrop:not([hidden])')) return rank.dialog;
+      if (visible('.dataset-drawer-backdrop.is-open, #routeDetailDrawer:not([hidden]), #mod1RouteDetailDrawer:not([hidden]), #siteDetailDrawer:not([hidden])')) return rank.drawer;
+      if (visible('[aria-expanded="true"][aria-haspopup], .filter-area-panel:not([hidden]), [role="listbox"]:not([hidden])')) return rank.popover;
+      if (document.body.dataset.floatingPanel || document.body.classList.contains('mod1-map-tools-open')) return rank.panel;
+      if (document.body.classList.contains('mod2-map-focus') || document.body.classList.contains('mod1-map-focus')) return rank.map;
+      return 0;
+    };
+    const api = {
+      claim(event, layer) {
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event[handled]) return false;
+        if (activeRank() > (rank[layer] || 0)) return false;
+        event[handled] = layer;
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      }
+    };
+    window.permissionOutEscape = api;
+    return api;
+  })();
   modalRoot.className = 'app-backdrop';
   modalRoot.innerHTML = '<div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="appModalTitle"><div class="modal-head"><div><h2 id="appModalTitle"></h2><p id="appModalSubtitle"></p></div><button class="modal-close" type="button" aria-label="ปิด">×</button></div><div class="modal-body" id="appModalBody"></div></div>';
   document.body.appendChild(modalRoot);
@@ -1387,9 +1413,7 @@
   modalRoot.addEventListener('mousedown', e => { if (e.target === modalRoot) closeModal(); });
   document.addEventListener('keydown', e => {
     if (!modalRoot.classList.contains('is-open')) return;
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      e.stopPropagation();
+    if (esc.claim(e, 'dialog')) {
       closeModal();
       return;
     }

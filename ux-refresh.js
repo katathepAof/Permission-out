@@ -5,6 +5,7 @@
 
   const q = (selector, root = document) => root.querySelector(selector);
   const qa = (selector, root = document) => Array.from(root.querySelectorAll(selector));
+  const esc = window.permissionOutEscape;
   const body = document.body;
   const shellbar = q('.app-shellbar');
   const container = q('.container');
@@ -300,9 +301,7 @@
     if (event.target === drawerBackdrop) closeDatasetDrawer();
   });
   drawerBackdrop.addEventListener('keydown', event => {
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      event.stopPropagation();
+    if (esc?.claim(event, 'drawer')) {
       closeDatasetDrawer();
       return;
     }
@@ -829,9 +828,9 @@
   });
 
   document.addEventListener('keydown', event => {
-    if (event.key !== 'Escape' || mobileMedia.matches) return;
-    if (body.dataset.floatingPanel) setFloatingPanel(null);
-    else if (body.classList.contains('mod1-map-tools-open')) setMapToolsPanel(false);
+    if (mobileMedia.matches) return;
+    if (body.dataset.floatingPanel && esc?.claim(event, 'panel')) setFloatingPanel(null);
+    else if (body.classList.contains('mod1-map-tools-open') && esc?.claim(event, 'panel')) setMapToolsPanel(false);
   });
 
   document.documentElement.classList.add('ux-ready');

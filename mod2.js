@@ -30,6 +30,32 @@
   let siteReturnFocus = null;
   const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
   const prefersReducedMotion = () => reducedMotionQuery.matches;
+  const esc = window.permissionOutEscape || (() => {
+    const handled = Symbol('permissionOutEscape');
+    const rank = { auth: 100, dialog: 90, drawer: 80, popover: 75, panel: 70, map: 60 };
+    const visible = selector => Boolean(document.querySelector(selector));
+    const activeRank = () => {
+      if (visible('[data-auth-gate]:not([hidden]), #authGate:not([hidden])')) return rank.auth;
+      if (visible('.app-backdrop.is-open, #modalBackdrop:not([hidden])')) return rank.dialog;
+      if (visible('.dataset-drawer-backdrop.is-open, #routeDetailDrawer:not([hidden]), #mod1RouteDetailDrawer:not([hidden]), #siteDetailDrawer:not([hidden])')) return rank.drawer;
+      if (visible('[aria-expanded="true"][aria-haspopup], .filter-area-panel:not([hidden]), [role="listbox"]:not([hidden])')) return rank.popover;
+      if (document.body.dataset.floatingPanel || document.body.classList.contains('mod1-map-tools-open')) return rank.panel;
+      if (document.body.classList.contains('mod2-map-focus') || document.body.classList.contains('mod1-map-focus')) return rank.map;
+      return 0;
+    };
+    const api = {
+      claim(event, layer) {
+        if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event[handled]) return false;
+        if (activeRank() > (rank[layer] || 0)) return false;
+        event[handled] = layer;
+        event.preventDefault();
+        event.stopPropagation();
+        return true;
+      }
+    };
+    window.permissionOutEscape = api;
+    return api;
+  })();
 
   function clearUiStorage(reason) {
     invalidateSearchIndex();
@@ -2542,7 +2568,7 @@
     if (!event.target.closest('.filter-area-dropdown')) setAreaDropdownExpanded(false);
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape' && !elements.filterAreaPanel.hidden) {
+    if (!elements.filterAreaPanel.hidden && esc.claim(event, 'popover')) {
       setAreaDropdownExpanded(false);
       elements.filterAreaToggle.focus();
     }
@@ -2637,14 +2663,11 @@
 
   function handleSiteSearchKeydown(event) {
     if (state.searchComposing || event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'Escape' && !elements.mapSearchSuggestions.hidden) {
-      event.preventDefault();
+    if (!elements.mapSearchSuggestions.hidden && esc.claim(event, 'popover')) {
       hideSearchSuggestions();
       return;
     }
-    if (event.key === 'Escape' && event.currentTarget.value) {
-      event.preventDefault();
-      event.stopPropagation();
+    if (event.currentTarget.value && esc.claim(event, 'popover')) {
       clearSiteSearch(event.currentTarget);
       return;
     }
@@ -2760,15 +2783,15 @@
   document.addEventListener('keydown', event => {
     const target = event.target;
     const isEditing = target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement || target?.isContentEditable;
-    if (event.key === 'Escape' && !elements.modalBackdrop.hidden) {
+    if (!elements.modalBackdrop.hidden && esc.claim(event, 'dialog')) {
       closeModal();
       return;
     }
-    if (event.key === 'Escape' && !elements.mod1RouteDetailDrawer?.hidden) {
+    if (!elements.mod1RouteDetailDrawer?.hidden && esc.claim(event, 'drawer')) {
       closeMod1RouteDetail({ restoreFocus: true });
       return;
     }
-    if (event.key === 'Escape' && !elements.siteDetailDrawer?.hidden) {
+    if (!elements.siteDetailDrawer?.hidden && esc.claim(event, 'drawer')) {
       closeSiteDetail({ restoreFocus: true });
       return;
     }
@@ -2778,22 +2801,22 @@
       elements.mapSiteSearch.select();
       return;
     }
-    if (event.key === 'Escape' && elements.mapOutputToggle?.getAttribute('aria-expanded') === 'true') {
+    if (elements.mapOutputToggle?.getAttribute('aria-expanded') === 'true' && esc.claim(event, 'popover')) {
       setOutputMenuExpanded(false);
       elements.mapOutputToggle.focus();
       return;
     }
-    if (event.key === 'Escape' && elements.mapLegendToggle?.getAttribute('aria-expanded') === 'true') {
+    if (elements.mapLegendToggle?.getAttribute('aria-expanded') === 'true' && esc.claim(event, 'popover')) {
       setLegendExpanded(false);
       elements.mapLegendToggle.focus();
       return;
     }
-    if (event.key === 'Escape' && window.matchMedia('(max-width: 820px)').matches && !elements.workspace?.classList.contains('is-sidebar-collapsed')) {
+    if (window.matchMedia('(max-width: 820px)').matches && !elements.workspace?.classList.contains('is-sidebar-collapsed') && esc.claim(event, 'panel')) {
       setSidebarCollapsed(true);
       elements.sidebarToggle?.focus();
       return;
     }
-    if (event.key === 'Escape' && document.body.classList.contains('mod2-map-focus')) {
+    if (document.body.classList.contains('mod2-map-focus') && esc.claim(event, 'map')) {
       setMapFocus(false);
     }
   });

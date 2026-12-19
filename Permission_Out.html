@@ -2113,7 +2113,7 @@ function makeRouteSelectable(layer, detailContent = null) {
 }
 document.getElementById('routeDetailClose')?.addEventListener('click', () => closeRouteDetail(true));
 document.addEventListener('keydown', event => {
-  if (event.key === 'Escape' && routeDetailDrawer && !routeDetailDrawer.hidden) closeRouteDetail(true);
+  if (routeDetailDrawer && !routeDetailDrawer.hidden && window.permissionOutEscape?.claim(event, 'drawer')) closeRouteDetail(true);
 });
 let sourceOverlayLayerGroup = null;
 let aggregateRenderer = null;
@@ -6239,7 +6239,7 @@ document.addEventListener('click', event => {
   });
 });
 document.addEventListener('keydown', event => {
-  if (event.key !== 'Escape') return;
+  if (!document.querySelector('.region-multi-select.is-open') || !window.permissionOutEscape?.claim(event, 'popover')) return;
   document.querySelectorAll('.region-multi-select.is-open').forEach(control => {
     control.classList.remove('is-open');
     const panel = control.querySelector('.region-multi-panel');
@@ -6540,7 +6540,7 @@ mapSearchInput.addEventListener('keydown', (e) => {
     if (matches.length > 0) goToSearchResult(matches[0]);
     else renderSearchResults(matches, null);
   } else if (e.key === 'Escape') {
-    hideSearchResults();
+    if (mapSearchResults.style.display !== 'none' && window.permissionOutEscape?.claim(e, 'popover')) hideSearchResults();
   }
 });
 
@@ -6589,7 +6589,7 @@ mapFocusToggle?.addEventListener('click', () => {
   setMapFocus(!mod1Layout?.classList.contains('is-map-focus'));
 });
 document.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && mod1Layout?.classList.contains('is-map-focus')) {
+  if (mod1Layout?.classList.contains('is-map-focus') && window.permissionOutEscape?.claim(event, 'map')) {
     setMapFocus(false);
   }
 });
