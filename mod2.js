@@ -22,6 +22,9 @@
   let areaOptionsSignature = '';
   let siteSaveInFlight = false;
   let siteSaveUnknown = false;
+  let siteSaveGeneration = 0;
+  let siteSaveRequest = 0;
+  let activeSiteSaveRequest = 0;
   let drawerReturnFocus = null;
   let routeReturnFocus = null;
   let siteReturnFocus = null;
@@ -48,10 +51,8 @@
 
   async function revalidateAfterCrossTab() {
     if (!client) return;
-    clearLoadedSiteState();
-    state.user = null;
-    state.profile = null;
-    updateAccountUi();
+    rememberTransientState();
+    clearLoadedSiteState({ clearRestore: false });
     setHealth('กำลังตรวจสอบเซสชัน…');
     setLoading(false);
     const { data } = await client.auth.getSession();
@@ -109,7 +110,8 @@
     filterOptionsCache: new Map(),
     commentLastSeenAt: localStorage.getItem(COMMENT_NOTIFICATIONS_KEY) || ''
   };
-  const documentRestore = { restored: false, viewMode: null, search: '', filters: null, suggestion: [], draft: null, history: [] };
+  // Restore contract is view mode, filters and search only; suggestions/drafts are intentionally ephemeral.
+  const documentRestore = { restored: false, viewMode: null, search: '', filters: null };
 
   function loadRequestId() {
     return ++state.loadRevision;
@@ -1876,6 +1878,14 @@
       const button = content.querySelector('button');
       button.disabled = true;
       siteSaveInFlight = true;
+      const saveRequest = ++siteSaveRequest;
+      activeSiteSaveRequest = saveRequest;
+      const saveGeneration = siteSaveGeneration;
+      const saveAccountId = state.user?.id;
+      const saveScope = profileScopeKey(state.profile);
+      const saveIsCurrent = () => saveGeneration === siteSaveGeneration
+        && saveAccountId === state.user?.id
+        && saveScope === profileScopeKey(state.profile);
       const payload = Object.fromEntries(new FormData(content));
       payload.latitude = Number(payload.latitude);
       payload.longitude = Number(payload.longitude);
@@ -1886,9 +1896,11 @@
           method: 'PATCH',
           body: JSON.stringify(payload)
         });
+        if (!saveIsCurrent()) return;
         const remark = String(payload.remark || '').trim();
         let remarkNotificationError = null;
         if (remark) {
+          if (!saveIsCurrent()) return;
           try {
             await authenticatedJson(`/api/mod2/sites/${site.id}/comments`, {
               method: 'POST',
@@ -1913,20 +1925,23 @@
         }
       } catch (error) {
         const unknown = !error?.status || error.status >= 500 || error.name === 'TypeError';
-        if (unknown) {
+        if (unknown && saveIsCurrent()) {
           siteSaveUnknown = true;
           toast('ยังยืนยันผลบันทึกไม่ได้ กรุณาตรวจสอบรายการก่อนบันทึกซ้ำ', 'error', 'ตรวจสอบรายการ', () => {
             closeModal(true);
             elements.mapSiteSearch?.focus();
           });
-        } else if (error?.status === 409 || error?.code === 'conflict') {
+        } else if (saveIsCurrent() && (error?.status === 409 || error?.code === 'conflict')) {
           toast('ข้อมูลเปลี่ยนโดยผู้อื่น กรุณาตรวจสอบก่อนแก้ไขต่อ', 'error');
-        } else {
+        } else if (saveIsCurrent()) {
           toast('บันทึกไม่สำเร็จ ข้อมูลยังอยู่ ลองอีกครั้งได้', 'error');
         }
-        button.disabled = false;
+        if (saveIsCurrent()) button.disabled = false;
       } finally {
-        siteSaveInFlight = false;
+        if (activeSiteSaveRequest === saveRequest) {
+          activeSiteSaveRequest = 0;
+          siteSaveInFlight = false;
+        }
       }
     });
     content.addEventListener('input', markModalDirty);
@@ -2403,7 +2418,7 @@
     toast(`ส่งออก ${snapshot.sites.length.toLocaleString('th-TH')} sites (${snapshot.role} · ${filterLabel}) แล้ว`, 'success');
   }
 
-  function clearLoadedSiteState() {
+  function clearLoadedSiteState({ clearRestore = true, invalidateSave = false } = {}) {
     state.sites = [];
     state.filtered = [];
     state.mapSites = [];
@@ -2418,20 +2433,22 @@
     Object.values(mod1RouteLayers).forEach(layer => layer.clearLayers());
     window.clearTimeout(filterRenderTimer);
     filterRenderTimer = 0;
-    siteSaveInFlight = false;
-    siteSaveUnknown = false;
-    documentRestore.restored = false;
-    documentRestore.viewMode = null;
-    documentRestore.search = '';
-    documentRestore.filters = null;
-    documentRestore.suggestion = [];
+    if (invalidateSave) {
+      siteSaveGeneration += 1;
+      siteSaveUnknown = false;
+    }
+    if (clearRestore) {
+      documentRestore.restored = false;
+      documentRestore.viewMode = null;
+      documentRestore.search = '';
+      documentRestore.filters = null;
+    }
   }
 
   function rememberTransientState() {
     documentRestore.viewMode = state.viewMode;
     documentRestore.search = elements.mapSiteSearch?.value || '';
     documentRestore.filters = Object.fromEntries(Object.entries(filterElements).map(([key, select]) => [key, [...select.selectedOptions].map(option => option.value)]));
-    documentRestore.suggestion = [...state.searchSuggestions];
   }
 
   function restoreTransientStateOnce() {
@@ -2464,7 +2481,7 @@
         try {
           await client.auth.signOut();
         } finally {
-          clearLoadedSiteState();
+          clearLoadedSiteState({ invalidateSave: true });
           state.notifications = [];
           window.clearInterval(notificationTimer);
           renderCommentNotifications();
@@ -2479,10 +2496,10 @@
     }
     const identityChanged = previousUser?.id !== state.user?.id;
     const profileScopeChanged = previousProfileScope !== profileScopeKey(state.profile);
-    if (identityChanged || profileScopeChanged) clearLoadedSiteState();
+    if (identityChanged || profileScopeChanged) clearLoadedSiteState({ invalidateSave: true });
     updateAccountUi();
     if (!state.user) {
-      clearLoadedSiteState();
+      clearLoadedSiteState({ invalidateSave: true });
       state.notifications = [];
       window.clearInterval(notificationTimer);
       renderCommentNotifications();
