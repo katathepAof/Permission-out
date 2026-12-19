@@ -315,7 +315,7 @@ body.mod2-map-focus .map-card{
   .facility-admin-actions{padding:8px 9px}
 }
 @media(max-width:620px){.map-filter-bar{top:142px}.map-filter-chips{max-height:64px;overflow:auto}.map-filter-chip{max-width:180px}.map-filter-bar>button{font-size:0}.map-filter-bar>button:after{content:"ล้าง";font-size:.58rem}}
-@media(prefers-reduced-motion:reduce){.map-card,.map-toolbar,.map-actions button{transition:none}.map-card.is-rendering:after{animation:none}}
+@media(prefers-reduced-motion:reduce){.map-card,.map-toolbar,.map-actions button,.mod2-marker-motion{transition:none;animation:none!important}.mod2-marker-motion{opacity:1;transform:none}}
 .opex-report-popup{display:grid;gap:14px}
 .opex-report-controls{display:flex;gap:10px}
 .opex-report-controls label{display:grid;gap:4px;color:#52657c;font-size:.68rem;font-weight:700}
@@ -810,3 +810,11 @@ html[data-theme="light"] body.mod2-body .sidebar-metric-mini strong{color:#fff}
 html[data-theme="light"] body.mod2-body .filter-grid label{color:#fff}
 html[data-theme="light"] body.mod2-body .mod1-route-filters{border-color:rgba(255,255,255,.2)}
 .mod2-sidebar .mod1-route-filters:disabled{opacity:.78}
+
+@media (min-width:1px){
+  .mod2-body button,.mod2-body [role="button"]{min-height:44px;}
+  .mod2-body :focus-visible{outline:3px solid #8be9ff;outline-offset:3px;}
+}
+@media (prefers-reduced-motion:reduce){
+  .mod2-body *,.mod2-body *::before,.mod2-body *::after{animation-duration:0s!important;transition-duration:0s!important;}
+}

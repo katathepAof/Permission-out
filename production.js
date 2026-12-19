@@ -1387,7 +1387,12 @@
   modalRoot.addEventListener('mousedown', e => { if (e.target === modalRoot) closeModal(); });
   document.addEventListener('keydown', e => {
     if (!modalRoot.classList.contains('is-open')) return;
-    if (e.key === 'Escape') { closeModal(); return; }
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      closeModal();
+      return;
+    }
     if (e.key !== 'Tab') return;
     const focusable = visibleModalFocusable();
     if (!focusable.length) { e.preventDefault(); return; }

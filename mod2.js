@@ -22,6 +22,11 @@
   let areaOptionsSignature = '';
   let siteSaveInFlight = false;
   let siteSaveUnknown = false;
+  let drawerReturnFocus = null;
+  let routeReturnFocus = null;
+  let siteReturnFocus = null;
+  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const prefersReducedMotion = () => reducedMotionQuery.matches;
 
   function clearUiStorage(reason) {
     invalidateSearchIndex();
@@ -161,11 +166,17 @@
       elements.mod1RouteDetailContent.replaceChildren();
     }
     clearSelectedMod1Route();
-    if (restoreFocus) elements.mapSiteSearch?.focus();
+    if (restoreFocus) {
+      const trigger = routeReturnFocus;
+      routeReturnFocus = null;
+      if (trigger && trigger.isConnected && !trigger.hidden) trigger.focus();
+      else elements.mapSiteSearch?.focus();
+    }
   }
 
   function showMod1RouteDetail(route, content) {
     if (!elements.mod1RouteDetailDrawer || !elements.mod1RouteDetailContent) return;
+    routeReturnFocus = document.activeElement;
     map.closePopup();
     closeSiteDetail();
     selectMod1Route(route);
@@ -1759,11 +1770,17 @@
     if (!elements.siteDetailDrawer || elements.siteDetailDrawer.hidden) return;
     elements.siteDetailDrawer.hidden = true;
     elements.siteDetailContent.replaceChildren();
-    if (restoreFocus) elements.mapSiteSearch?.focus();
+    if (restoreFocus) {
+      const trigger = siteReturnFocus;
+      siteReturnFocus = null;
+      if (trigger && trigger.isConnected && !trigger.hidden) trigger.focus();
+      else elements.mapSiteSearch?.focus();
+    }
   }
 
   function showSiteDetail(site) {
     if (!elements.siteDetailDrawer || !elements.siteDetailContent) return;
+    siteReturnFocus = document.activeElement;
     map.closePopup();
     closeMod1RouteDetail();
     elements.siteDetailContent.replaceChildren(popupContent(site));
@@ -2118,7 +2135,7 @@
         iconAnchor: [size / 2, size / 2]
       });
       const clusterMarker = L.marker([latitude, longitude], { icon })
-        .on('click', () => map.flyTo([latitude, longitude], Math.min(map.getZoom() + 2, 14), { duration: .35 }))
+        .on('click', () => map.flyTo([latitude, longitude], Math.min(map.getZoom() + 2, 14), { duration: prefersReducedMotion() ? 0 : .35 }))
         .addTo(siteTarget);
       clusterMarker.getElement()?.querySelector('.mod2-marker-motion')?.style.setProperty('--marker-delay', `${Math.min(groupIndex, 12) * 14}ms`);
       if (groupIndex % 80 === 79) await new Promise(resolve => window.requestAnimationFrame(resolve));
@@ -2185,7 +2202,7 @@
       }
       if (state.filtered.length === 1) {
         const [site] = state.filtered;
-        map.flyTo([site.latitude, site.longitude], 13, { duration: .35 });
+        map.flyTo([site.latitude, site.longitude], 13, { duration: prefersReducedMotion() ? 0 : .35 });
       } else if (state.filtered.length > 1) {
         fitAll();
       }
@@ -2204,7 +2221,7 @@
       showSiteDetail(site);
     };
     map.once('moveend', openSiteDetail);
-    map.flyTo([site.latitude, site.longitude], zoom, { duration: .45 });
+    map.flyTo([site.latitude, site.longitude], zoom, { duration: prefersReducedMotion() ? 0 : .45 });
     window.setTimeout(openSiteDetail, 700);
   }
 
@@ -2540,7 +2557,7 @@
     elements.heatBtn.setAttribute('aria-pressed', String(nextMode === 'density'));
     renderMap();
     renderLegend();
-    if (nextMode === 'overview') map.flyToBounds(THAILAND_BOUNDS, { padding: [42, 42], maxZoom: 6, duration: .45 });
+    if (nextMode === 'overview') map.flyToBounds(THAILAND_BOUNDS, { padding: [42, 42], maxZoom: 6, duration: prefersReducedMotion() ? 0 : .45 });
     rememberTransientState();
     recordPerfPhase('setViewMode', startedAt, { viewMode: nextMode });
   }
@@ -2685,7 +2702,8 @@
     const text = elements.mapFocusToggle.querySelector('.map-focus-toggle-text');
     if (text) text.textContent = focused ? 'ออกจากเต็มจอ' : 'เต็มจอ';
     if (persist) localStorage.setItem(MAP_FOCUS_KEY, focused ? '1' : '0');
-    window.setTimeout(() => map.invalidateSize(), 280);
+    if (prefersReducedMotion()) map.invalidateSize({ animate: false });
+    else window.setTimeout(() => map.invalidateSize(), 280);
   }
   elements.mapFocusToggle.addEventListener('click', () => {
     setMapFocus(!document.body.classList.contains('mod2-map-focus'));
@@ -2760,6 +2778,14 @@
     }
     if (event.key === 'Escape' && document.body.classList.contains('mod2-map-focus')) {
       setMapFocus(false);
+    }
+  });
+  reducedMotionQuery.addEventListener?.('change', () => {
+    document.documentElement.classList.toggle('reduce-motion-active', prefersReducedMotion());
+    if (prefersReducedMotion()) {
+      window.cancelAnimationFrame(mapRenderFrame);
+      window.cancelAnimationFrame(mapAutoFocusFrame);
+      map.invalidateSize({ animate: false });
     }
   });
   map.on('zoomend', () => {

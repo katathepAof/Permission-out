@@ -18,7 +18,10 @@
   const reportCard = q('#reportCard');
   const reportTable = q('table.report');
   const reportBody = q('#reportBody');
-  const mobileMedia = window.matchMedia('(max-width: 767px)');
+  const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const scrollBehavior = () => prefersReducedMotion.matches ? 'auto' : 'smooth';
+  prefersReducedMotion.addEventListener?.('change', event => body.classList.toggle('reduce-motion-active', event.matches));
+  body.classList.toggle('reduce-motion-active', prefersReducedMotion.matches);
 
   if (!container || !layout || !leftCol || !rightCol || !setupCard || !billingCard || !mapCard || !reportCard) return;
 
@@ -286,7 +289,9 @@
   function closeDatasetDrawer() {
     drawerBackdrop.classList.remove('is-open');
     body.classList.remove('dataset-drawer-open');
-    drawerReturnFocus?.focus?.();
+    const trigger = drawerReturnFocus;
+    drawerReturnFocus = null;
+    if (trigger && trigger.isConnected && !trigger.hidden) trigger.focus();
   }
   q('#openDatasetPicker')?.addEventListener('click', openDatasetDrawer);
   q('.dataset-drawer-close', drawerBackdrop)?.addEventListener('click', closeDatasetDrawer);
@@ -297,6 +302,7 @@
   drawerBackdrop.addEventListener('keydown', event => {
     if (event.key === 'Escape') {
       event.preventDefault();
+      event.stopPropagation();
       closeDatasetDrawer();
       return;
     }
@@ -545,7 +551,7 @@
         setFloatingPanel(null);
         setMapToolsPanel(false);
         setSidebarState('overview');
-        container.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        container.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
       } else if (key === 'datasets') {
         setWorkspaceView('map');
         setMapToolsPanel(false);
@@ -554,12 +560,12 @@
         setWorkspaceView('map');
         setFloatingPanel(null);
         setMapToolsPanel(true);
-        rightCol.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        rightCol.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
       } else if (key === 'report') {
         setFloatingPanel(null);
         setMapToolsPanel(false);
         setWorkspaceView('report');
-        rightCol.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        rightCol.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
       } else if (key === 'billing') {
         setWorkspaceView('map');
         setMapToolsPanel(false);
@@ -711,12 +717,12 @@
       } else if (key === 'results') {
         setMobileStage('results');
         if (!mobileMedia.matches) setFloatingPanel(null);
-        rightCol.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        rightCol.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
       } else if (key === 'billing') {
         if (!mobileMedia.matches) setWorkspaceView('map');
         setCurrentWorkflow('billing');
         setMobileStage('billing');
-        if (mobileMedia.matches) billingCard.scrollIntoView({ block: 'start', behavior: 'smooth' });
+        if (mobileMedia.matches) billingCard.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
         else setFloatingPanel('billing');
       }
     });

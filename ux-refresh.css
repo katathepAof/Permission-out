@@ -1478,11 +1478,11 @@ table.report.hide-col-11 th:nth-child(11),table.report.hide-col-11 td:nth-child(
   }
   /* Loading feedback must remain perceptible even when decorative motion is reduced. */
   .analysis-loading-ring{
-    animation-duration:1.8s!important;
+    animation:none!important;
     animation-iteration-count:infinite!important;
   }
   .analysis-loading-track::after{
-    animation-duration:2.4s!important;
+    animation:none!important;
     animation-iteration-count:infinite!important;
   }
 }
@@ -1498,4 +1498,9 @@ table.report.hide-col-11 th:nth-child(11),table.report.hide-col-11 td:nth-child(
   .workflow-nav,.workspace-view-tabs,.dataset-drawer-backdrop,.report-commandbar{display:none!important;}
   .rightCol[data-workspace-view] #mapCard,
   .rightCol[data-workspace-view] #reportCard{display:block!important;}
+}
+
+@media (min-width:1px){
+  body.ux-enhanced button,body.ux-enhanced [role="button"]{min-height:44px;}
+  body.ux-enhanced :focus-visible{outline:3px solid var(--ux-focus);outline-offset:3px;}
 }
