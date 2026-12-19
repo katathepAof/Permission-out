@@ -252,7 +252,8 @@
       && Array.isArray(candidate.quick.analyzedProvinces) && candidate.quick.analyzedProvinces.length <= 100 && candidate.quick.analyzedProvinces.every(value => typeof value === 'string' && value.length <= 160)
       && candidate.settings && candidate.filters && candidate.result && typeof candidate.result.hadCompleteResult === 'boolean';
   }
-  async function workspaceApplyControls(data) {
+  async function workspaceApplyControls(data, ownsRestore = () => true) {
+    if (!ownsRestore()) return false;
     const settings = data.settings || {};
     ['threshold','interval','polesPerKm','rateB','surchargePct'].forEach(id => { if (settings[id] !== undefined) { const el = document.getElementById(id); if (el) el.value = settings[id]; } });
     document.querySelectorAll('input[name="reportOverlapMode"]').forEach(input => { input.checked = (settings.reportOverlapModes || ['keep']).includes(input.value); });
@@ -270,13 +271,18 @@
     populateProvinceFilter();
     populateCableStatusFilter();
     setValue('provinceFilter', data.filters.province);
-    if (document.getElementById('provinceFilter')?.value) await populatePeaOfficeFilter();
+    if (document.getElementById('provinceFilter')?.value) {
+      await populatePeaOfficeFilter();
+      if (!ownsRestore()) return false;
+    }
+    if (!ownsRestore()) return false;
     setValue('peaOfficeFilter', data.filters.office);
     document.querySelectorAll('.statusFilter').forEach(input => { input.checked = (data.filters.statuses || []).includes(input.value); });
     document.querySelectorAll('.overlapFilter').forEach(input => { input.checked = (data.filters.overlaps || []).includes(input.value); });
     document.querySelectorAll('.cableStatusOption').forEach(input => { input.checked = (data.filters.cableStatuses || ['__ALL__']).includes(input.value); });
     if (Array.isArray(settings.maxiMapStatuses)) maxiMapStatuses = new Set(settings.maxiMapStatuses);
     applyProvinceFilter();
+    return true;
   }
   async function workspaceRestore() {
     const generation = ++workspaceRestoreGeneration;
@@ -303,8 +309,9 @@
     try {
       baseCatalogSelected.clear(); candidate.catalogSelections.peaBase.forEach(id => baseCatalogSelected.add(id)); peaCompareCatalogSelected.clear(); candidate.catalogSelections.peaCompare.forEach(id => peaCompareCatalogSelected.add(id));
       ufmBaseCatalogSelected.clear(); candidate.catalogSelections.ufmBase.forEach(id => ufmBaseCatalogSelected.add(id)); compareCatalogSelected.clear(); candidate.catalogSelections.ufmCompare.forEach(id => compareCatalogSelected.add(id));
-      await workspaceApplyControls(candidate);
-      if (!workspaceRestoreOwns(generation, owner, revision)) return;
+      const ownsRestore = () => workspaceRestoreOwns(generation, owner, revision);
+      if (!await workspaceApplyControls(candidate, ownsRestore)) return;
+      if (!ownsRestore()) return;
       syncLogicalDatasetSelections(); renderBaseCatalog(); renderCompareCatalog(); updateBaseCatalogSummary(); updateCompareCatalogSummary();
     } finally { workspaceHydrating = false; }
     if (!workspaceRestoreOwns(generation, owner, revision)) return;
