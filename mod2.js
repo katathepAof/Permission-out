@@ -53,6 +53,9 @@
         return true;
       }
     };
+    document.addEventListener('keydown', event => {
+      if (visible('[data-auth-gate]:not([hidden]), #authGate:not([hidden])')) api.claim(event, 'auth');
+    }, true);
     window.permissionOutEscape = api;
     return api;
   })();
