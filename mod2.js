@@ -84,31 +84,58 @@
     return cleared;
   }
 
+  let crossTabValidationPromise = null;
+  let crossTabValidationGeneration = 0;
+  let verificationFailureNotified = false;
+  const sleep = ms => new Promise(resolve => window.setTimeout(resolve, ms));
+  function notifyVerificationFailure() {
+    if (verificationFailureNotified) return;
+    verificationFailureNotified = true;
+    toast('ตรวจสอบเซสชันไม่สำเร็จ ลองใหม่อีกครั้ง', 'error');
+  }
+  async function getSessionWithRetry() {
+    try {
+      const result = await client.auth.getSession();
+      if (result.error) throw result.error;
+      return result;
+    } catch (error) {
+      await sleep(600);
+      const result = await client.auth.getSession();
+      if (result.error) throw result.error;
+      return result;
+    }
+  }
   async function revalidateAfterCrossTab() {
-    if (!client) return;
-    rememberTransientState();
-    invalidateSiteSave();
-    clearLoadedSiteState({ clearRestore: false });
-    setHealth('กำลังตรวจสอบเซสชัน…');
-    setLoading(false);
-    const { data } = await client.auth.getSession();
-    await applySession(data.session, { showGate: false, reloadData: Boolean(data.session) });
-    if (!data.session) showAuth('session_expired');
+    if (!client) return false;
+    if (crossTabValidationPromise) return crossTabValidationPromise;
+    const generation = ++crossTabValidationGeneration;
+    crossTabValidationPromise = (async () => {
+      const { data } = await getSessionWithRetry();
+      if (generation !== crossTabValidationGeneration) return false;
+      if (!data.session) { showAuth('session_expired'); return false; }
+      const verified = await applySession(data.session, { showGate: false, reloadData: false });
+      if (verified) verificationFailureNotified = false;
+      return verified;
+    })().catch(error => {
+      notifyVerificationFailure();
+      return false;
+    }).finally(() => { crossTabValidationPromise = null; });
+    return crossTabValidationPromise;
   }
 
   function installCrossTabInvalidation() {
     window.addEventListener('storage', event => {
-      if (event.key === EPOCH_SIGNAL_KEY && event.newValue) revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+      if (event.key === EPOCH_SIGNAL_KEY && event.newValue) revalidateAfterCrossTab().catch(() => {});
     });
     if ('BroadcastChannel' in window) {
       const channel = new BroadcastChannel('permission-out-auth');
       channel.addEventListener('message', event => {
-        if (event.data && typeof event.data.epoch === 'string') revalidateAfterCrossTab().catch(() => showAuth('session_expired'));
+        if (event.data && typeof event.data.epoch === 'string') revalidateAfterCrossTab().catch(() => {});
       });
     }
     const revalidate = () => revalidateAfterCrossTab().catch(() => {});
     window.addEventListener('focus', revalidate);
-    window.addEventListener('pageshow', revalidate);
+    window.addEventListener('pageshow', event => { if (event.persisted) revalidate(); });
   }
 
   function broadcastEpochSignal() {
@@ -2535,41 +2562,59 @@
     };
     const isLatest = () => verificationGeneration === sessionVerificationGeneration;
     const previousUser = state.user;
-    const previousProfileScope = profileScopeKey(state.profile);
-    state.user = session?.user || null;
-    state.profile = null;
-    invalidateSearchIndex();
+    const previousProfile = state.profile;
+    const previousProfileScope = profileScopeKey(previousProfile);
+    const nextUser = session?.user || null;
+    let nextProfile = null;
     try {
-      if (previousUser && !state.user) clearUiStorage('session_revoked');
-      if (state.user) {
+      if (previousUser && !nextUser) clearUiStorage('session_revoked');
+      if (nextUser) {
         try {
-          const profile = await loadProfile(state.user);
+          const profile = await loadProfile(nextUser);
           if (!isLatest()) return false;
-          state.profile = profile;
+          nextProfile = profile;
         } catch (error) {
           if (!isLatest()) return false;
-          clearLoadedSiteState({ invalidateSave: true });
-          state.notifications = [];
-          window.clearInterval(notificationTimer);
-          renderCommentNotifications();
-          updateMetrics();
-          state.user = null;
-          trustedState.profileRef = null;
-          trustedState.authEpoch += 1;
-          window.dispatchEvent(new CustomEvent('permissionout:trusted-invalidated', { detail: { authEpoch: trustedState.authEpoch } }));
-          updateAccountUi();
+          await sleep(600);
           try {
-            await client.auth.signOut();
-          } finally {
-            clearUiStorage('profile_access_denied');
-            if (showGate) showAuth(error.message);
+            nextProfile = await loadProfile(nextUser);
+          } catch (retryError) {
+            if (!isLatest()) return false;
+            const accessDenied = retryError?.code === '401' || retryError?.code === '403' || retryError?.code === 401 || retryError?.code === 403
+              || /ระงับ|suspend|forbidden|permission denied|not allowed/i.test(String(retryError?.message || ''));
+            if (!accessDenied) {
+              state.user = previousUser;
+              state.profile = previousProfile;
+              notifyVerificationFailure();
+              return false;
+            }
+            clearLoadedSiteState({ invalidateSave: true });
+            state.notifications = [];
+            window.clearInterval(notificationTimer);
+            renderCommentNotifications();
+            updateMetrics();
+            state.user = null;
+            state.profile = null;
+            trustedState.profileRef = null;
+            trustedState.authEpoch += 1;
+            window.dispatchEvent(new CustomEvent('permissionout:trusted-invalidated', { detail: { authEpoch: trustedState.authEpoch } }));
+            updateAccountUi();
+            try {
+              await client.auth.signOut();
+            } finally {
+              clearUiStorage('profile_access_denied');
+              if (showGate) showAuth(retryError.message);
+            }
+            return false;
           }
-          return false;
         }
       }
       if (!isLatest()) return false;
-      const identityChanged = previousUser?.id !== state.user?.id;
-      const profileScopeChanged = previousProfileScope !== profileScopeKey(state.profile);
+      state.user = nextUser;
+      state.profile = nextProfile;
+      invalidateSearchIndex();
+      const identityChanged = previousUser?.id !== nextUser?.id;
+      const profileScopeChanged = previousProfileScope !== profileScopeKey(nextProfile);
       if (identityChanged || profileScopeChanged) {
         trustedState.authEpoch += 1;
         window.dispatchEvent(new CustomEvent('permissionout:trusted-invalidated', { detail: { authEpoch: trustedState.authEpoch } }));
@@ -2577,7 +2622,7 @@
       trustedState.profileRef = state.profile;
       if (identityChanged || profileScopeChanged) clearLoadedSiteState({ invalidateSave: true });
       updateAccountUi();
-      if (!state.user) {
+      if (!nextUser) {
         clearLoadedSiteState({ invalidateSave: true });
         state.notifications = [];
         window.clearInterval(notificationTimer);
@@ -2607,6 +2652,7 @@
       if (!isLatest()) return false;
       scheduleCommentNotifications();
       verified = true;
+      verificationFailureNotified = false;
       return true;
     } finally {
       finishVerification(verified);
@@ -2936,9 +2982,11 @@
       openModal('ระบบ Cloud ยังไม่พร้อม', 'กรุณาติดต่อผู้ดูแลระบบ', content, false);
       return;
     }
-    const { data } = await client.auth.getSession();
+    const { data } = await getSessionWithRetry();
     await applySession(data.session, { showGate: true });
-    client.auth.onAuthStateChange((_event, session) => {
+    client.auth.onAuthStateChange((event, session) => {
+      const sameUser = Boolean(session?.user?.id && state.user?.id === session.user.id);
+      if ((event === 'TOKEN_REFRESHED' || event === 'SIGNED_IN') && sameUser) return;
       window.setTimeout(() => applySession(session, { showGate: true }).catch(error => {
         toast(error.message || 'ตรวจสอบเซสชันไม่สำเร็จ', 'error');
       }), 0);
