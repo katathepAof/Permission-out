@@ -94,6 +94,7 @@
   const WORKSPACE_SALT_KEY = 'permission-out.mod1-binding-salt.v1';
   const WORKSPACE_TTL = 8 * 60 * 60 * 1000;
   const WORKSPACE_MAX_BYTES = 128 * 1024;
+  const isMod1Reload = () => window.performance?.getEntriesByType?.('navigation')?.[0]?.type === 'reload';
   let workspaceHydrating = false;
   let workspaceResetting = false;
   let workspaceBinding = null;
@@ -285,6 +286,12 @@
     return true;
   }
   async function workspaceRestore() {
+    if (isMod1Reload()) {
+      workspaceBeginReset();
+      workspaceSetStatus('');
+      workspaceEndReset();
+      return;
+    }
     const generation = ++workspaceRestoreGeneration;
     const revision = workspaceInputRevision;
     const owner = window.permissionOutTrusted?.begin({ kind: 'mod1:restore', inputRevision: revision });
@@ -315,14 +322,8 @@
       syncLogicalDatasetSelections(); renderBaseCatalog(); renderCompareCatalog(); updateBaseCatalogSummary(); updateCompareCatalogSummary();
     } finally { workspaceHydrating = false; }
     if (!workspaceRestoreOwns(generation, owner, revision)) return;
-    if (!candidate.result.hadCompleteResult) { workspaceSetStatus('คืนค่าการเลือกแล้ว ยังไม่ได้คำนวณ', { reset: true }); return; }
-    workspaceSetStatus('กำลังคำนวณผลใหม่จากชุดข้อมูลเดิม…', { reset: true });
-    if (!workspaceRestoreOwns(generation, owner, revision)) return;
-    const result = await runAnalysis(candidate.sourceMode === 'quick' ? { quickRegionProvinces: candidate.quick.analyzedProvinces } : {});
-    if (!workspaceRestoreOwns(generation, owner, revision)) return;
+    workspaceSetStatus('คืนค่าการเลือกแล้ว ยังไม่ได้คำนวณ', { reset: true });
     workspaceActiveRestore = null;
-    if (result?.quality === 'complete') workspaceSetStatus(result.segmentCount ? `คืนค่าการเลือกและคำนวณใหม่แล้ว · ${result.segmentCount.toLocaleString('th-TH')} ช่วง` : 'คำนวณใหม่แล้ว · ไม่พบช่วงที่ตรงกัน', { reset: true });
-    else workspaceSetStatus('คืนค่างานไม่ได้ กรุณาเลือกข้อมูลอีกครั้ง', { reset: true, select: true });
   }
 
   function hideForCrossTab() {
@@ -771,11 +772,11 @@
     };
   }
 
-  async function fetchManagedAnalysis(item, owner = null) {
+  async function fetchManagedAnalysis(item, owner = null, signal) {
     const lines = [];
     let offset = 0;
     do {
-      const payload = await authenticatedJson(`/api/data/datasets/${encodeURIComponent(item.id)}/features?offset=${offset}&limit=500`);
+      const payload = await authenticatedJson(`/api/data/datasets/${encodeURIComponent(item.id)}/features?offset=${offset}&limit=500`, { signal });
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       lines.push(...(payload.lines || []));
       offset = payload.nextOffset;
@@ -1025,13 +1026,13 @@
     };
   }
 
-  function fetchBaseAnalysis(item, owner = null) {
+  function fetchBaseAnalysis(item, owner = null, signal) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (baseAnalysisCache.has(cacheKey)) {
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
       return baseAnalysisCache.get(cacheKey);
     }
-    const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(uihAssetUrl(item.analysisPath)).then(async response => {
+    const request = (item.managed ? fetchManagedAnalysis(item, owner, signal) : authenticatedFetch(uihAssetUrl(item.analysisPath), { signal }).then(async response => {
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
@@ -1047,7 +1048,7 @@
 
   // Static contract marker: payload: await fetchBaseAnalysis(item)
   // Static contract marker: payload: await fetchCompareAnalysis(item)
-  async function loadSelectedPeaLines(selected, roleLabel) {
+  async function loadSelectedPeaLines(selected, roleLabel, signal) {
     const owner = window.permissionOutTrusted?.begin({ kind: 'catalog:pea-load', inputRevision: baseCatalogRenderLimit });
     const selectedItems = selectedCatalogItems(baseCatalogManifest, selected);
     const box = document.getElementById('boxBase');
@@ -1058,7 +1059,7 @@
       updateBaseCatalogSummary(`กำลังอ่าน PEA ฝั่ง${roleLabel} ${selectedItems.length.toLocaleString('th-TH')} ชุด…`);
       const results = await mapWithConcurrency(selectedItems, CATALOG_FETCH_CONCURRENCY, async item => ({
         item,
-        payload: await fetchBaseAnalysis(item, owner)
+        payload: await fetchBaseAnalysis(item, owner, signal)
       }));
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
@@ -1180,13 +1181,13 @@
     compareCatalogList.appendChild(fragment);
   }
 
-  function fetchCompareAnalysis(item, owner = null) {
+  function fetchCompareAnalysis(item, owner = null, signal) {
     const cacheKey = item.managed ? `managed:${item.id}:v${item.versionNo || 0}` : item.analysisPath;
     if (compareAnalysisCache.has(cacheKey)) {
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return Promise.reject(new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่'));
       return compareAnalysisCache.get(cacheKey);
     }
-    const request = (item.managed ? fetchManagedAnalysis(item, owner) : authenticatedFetch(ufmAssetUrl(item.analysisPath)).then(async response => {
+    const request = (item.managed ? fetchManagedAnalysis(item, owner, signal) : authenticatedFetch(ufmAssetUrl(item.analysisPath), { signal }).then(async response => {
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       if (!response.ok) throw new Error(`${item.name}: HTTP ${response.status}`);
       if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('เบราว์เซอร์ไม่รองรับการอ่านข้อมูล gzip แบบสตรีม');
@@ -1200,7 +1201,7 @@
     return request;
   }
 
-  async function loadSelectedUfmLines(selected, roleLabel) {
+  async function loadSelectedUfmLines(selected, roleLabel, signal) {
     const owner = window.permissionOutTrusted?.begin({ kind: 'catalog:ufm-load', inputRevision: compareCatalogRenderLimit });
     const selectedItems = selectedCatalogItems(compareCatalogManifest, selected);
     const box = document.getElementById('boxCompare');
@@ -1211,7 +1212,7 @@
       updateCompareCatalogSummary(`กำลังอ่าน UFM ฝั่ง${roleLabel} ${selectedItems.length.toLocaleString('th-TH')} ชุด…`);
       const results = await mapWithConcurrency(selectedItems, CATALOG_FETCH_CONCURRENCY, async item => ({
         item,
-        payload: await fetchCompareAnalysis(item, owner)
+        payload: await fetchCompareAnalysis(item, owner, signal)
       }));
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) return [];
       const lines = results.flatMap(({ item, payload }) => (payload.lines || []).map(line => compactLineToApp(line, item)));
@@ -1233,11 +1234,11 @@
   window.permissionOutCompareDatasetIds = [];
   window.permissionOutCompareDatasetNames = [];
   window.permissionOutLoadCompareLines = () => loadSelectedUfmLines(compareCatalogSelected, 'เปรียบเทียบ');
-  window.permissionOutLoadGroupLines = async groupKey => {
+  window.permissionOutLoadGroupLines = async (groupKey, signal) => {
     const isBase = groupKey === 'BASE';
     const [peaLines, ufmLines] = await Promise.all([
-      loadSelectedPeaLines(isBase ? baseCatalogSelected : peaCompareCatalogSelected, isBase ? 'ฐาน' : 'เปรียบเทียบ'),
-      loadSelectedUfmLines(isBase ? ufmBaseCatalogSelected : compareCatalogSelected, isBase ? 'ฐาน' : 'เปรียบเทียบ')
+      loadSelectedPeaLines(isBase ? baseCatalogSelected : peaCompareCatalogSelected, isBase ? 'ฐาน' : 'เปรียบเทียบ', signal),
+      loadSelectedUfmLines(isBase ? ufmBaseCatalogSelected : compareCatalogSelected, isBase ? 'ฐาน' : 'เปรียบเทียบ', signal)
     ]);
     return peaLines.concat(ufmLines);
   };

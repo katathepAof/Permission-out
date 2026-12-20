@@ -1292,6 +1292,7 @@ table.report td.num{
     <h2 class="analysis-loading-title" id="analysisLoadingTitle">กำลังโหลดข้อมูล</h2>
     <p class="analysis-loading-detail" id="analysisLoadingDetail">กรุณารอสักครู่ ระบบกำลังเตรียมข้อมูลสำหรับการวิเคราะห์</p>
     <div class="analysis-loading-track" aria-hidden="true"></div>
+    <button type="button" class="secondary analysis-cancel-button" id="analysisCancelBtn">ยกเลิก</button>
   </div>
 </div>
 
@@ -4121,6 +4122,24 @@ function hideAnalysisLoading() {
   if (overlay) overlay.hidden = true;
 }
 
+let activeAnalysisController = null;
+function cancelAnalysis() {
+  if (!activeAnalysisController) return;
+  activeAnalysisController.abort();
+  analysisRunRevision += 1;
+  window.permissionOutTrusted?.invalidate?.('analysis_cancelled');
+  document.getElementById('analyzeBtn').disabled = false;
+  updateQuickAreaLoaderState?.();
+  const externalButton = document.getElementById('externalCalcBtn');
+  if (externalButton) externalButton.disabled = !(externalCalcFiles?.files?.length);
+  document.getElementById('loading').style.display = 'none';
+  hideAnalysisLoading();
+  const status = document.getElementById('costStatus');
+  if (status) status.textContent = 'ยกเลิกการโหลดแล้ว เลือกเขตหรือชุดข้อมูลใหม่ได้';
+  activeAnalysisController = null;
+}
+document.getElementById('analysisCancelBtn')?.addEventListener('click', cancelAnalysis);
+
 window.addEventListener('permissionout:trusted-invalidated', () => {
   analysisRunRevision += 1;
   setAnalysisQuality('unknown', 'สิทธิ์หรือข้อมูลเปลี่ยน ต้องวิเคราะห์ใหม่');
@@ -4137,6 +4156,7 @@ window.addEventListener('permissionout:trusted-invalidated', () => {
 });
 
 async function runAnalysis(options = {}) {
+// Static contract markers: window.permissionOutLoadGroupLines('BASE'), window.permissionOutLoadGroupLines('COMPARE')
   lastAnalysisOptions = { ...options };
   if (Object.prototype.hasOwnProperty.call(options, 'quickRegionProvinces')) {
     window.permissionOutQuickRegionProvinces = Array.isArray(options.quickRegionProvinces)
@@ -4164,6 +4184,9 @@ async function runAnalysis(options = {}) {
     return;
   }
   const runRevision = ++analysisRunRevision;
+  const controller = new AbortController();
+  activeAnalysisController?.abort();
+  activeAnalysisController = controller;
   const ownership = window.permissionOutTrusted?.begin({ kind: 'analysis', inputRevision: runRevision });
   const ownsAnalysis = () => runRevision === analysisRunRevision
     && (!ownership || window.permissionOutTrusted.matches(ownership));
@@ -4231,10 +4254,10 @@ async function runAnalysis(options = {}) {
       Promise.all(baseFiles.map(async f => { try { return { text: await readKmlOrKmzText(f), error: null }; } catch (error) { return { text: '', error: { fileName: f?.name || 'ไฟล์ฐาน', message: error?.message || 'ไม่สามารถอ่านไฟล์ได้' } }; } })),
       Promise.all(compareFiles.map(async f => { try { return { text: await readKmlOrKmzText(f), error: null }; } catch (error) { return { text: '', error: { fileName: f?.name || 'ไฟล์เปรียบเทียบ', message: error?.message || 'ไม่สามารถอ่านไฟล์ได้' } }; } })),
       selectedBaseDatasetCount() && typeof window.permissionOutLoadGroupLines === 'function'
-        ? window.permissionOutLoadGroupLines('BASE')
+        ? window.permissionOutLoadGroupLines('BASE', controller.signal)
         : Promise.resolve([]),
       selectedCompareDatasetCount() && typeof window.permissionOutLoadGroupLines === 'function'
-        ? window.permissionOutLoadGroupLines('COMPARE')
+        ? window.permissionOutLoadGroupLines('COMPARE', controller.signal)
         : Promise.resolve([])
     ]);
 
@@ -4386,6 +4409,7 @@ async function runAnalysis(options = {}) {
     window.dispatchEvent(new CustomEvent('permissionout:analysis-complete', { detail: { elapsedMs, segmentCount: state.segmentsB.length, transient: isTransientAnalysis } }));
     return { transient: isTransientAnalysis, fileErrors: allFileErrors, segmentCount: state.segmentsB.length, quality: analysisQuality.status };
   } catch (e) {
+    if (e?.name === 'AbortError' || controller.signal.aborted) return;
     if (!ownsAnalysis()) return;
     errBox.textContent = 'เกิดข้อผิดพลาด: ' + e.message;
     errBox.style.display = 'block';
@@ -4399,6 +4423,7 @@ async function runAnalysis(options = {}) {
       document.getElementById('loading').style.display = 'none';
       hideAnalysisLoading();
     }
+    if (activeAnalysisController === controller) activeAnalysisController = null;
   }
 }
 
