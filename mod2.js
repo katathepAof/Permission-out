@@ -18,6 +18,12 @@
   const PROJECTS_KEY = 'permission-out.projects.v2';
   const EPOCH_SIGNAL_KEY = 'permission-out:auth-epoch-signal';
   let modalDirty = false;
+  const trustedState = { authEpoch: 0, profileRef: null };
+  let sessionVerificationGeneration = 0;
+  let sessionVerificationWaiter = Promise.resolve(Object.freeze({ verified: true, superseded: false }));
+  let resolveSessionVerification = () => {};
+  let modalOwner = null;
+  let modalGeneration = 0;
   let filterRenderTimer = 0;
   let areaOptionsSignature = '';
   let siteSaveInFlight = false;
@@ -447,6 +453,18 @@
     elements.modalBody.replaceChildren(content);
     elements.modalClose.hidden = !closeable;
     elements.modalBackdrop.hidden = false;
+    if (modalOwner?.token) window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token: modalOwner.token }) } }));
+    modalOwner = { token: Symbol('modal-owner'), content, generation: ++modalGeneration, authEpoch: trustedState.authEpoch, profileRef: trustedState.profileRef, accountId: state.user?.id || null, role: state.profile?.role || null, permissions: JSON.stringify(state.profile?.permissions || {}) };
+  }
+
+  function releaseLoading(content, token) {
+    if (!token || !modalOwner || modalOwner.token !== token || modalOwner.content !== content || elements.modalBackdrop.hidden || elements.modalBody.firstElementChild !== content || !content?.classList.contains('admin-users-loading')) return false;
+    markModalClean();
+    elements.modalBackdrop.hidden = true;
+    elements.modalBody.replaceChildren();
+    window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token }) } }));
+    modalOwner = null;
+    return true;
   }
 
   function closeModal(force = false) {
@@ -455,6 +473,8 @@
     markModalClean();
     elements.modalBackdrop.hidden = true;
     elements.modalBody.replaceChildren();
+    if (modalOwner?.token) window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token: modalOwner.token }) } }));
+    modalOwner = null;
   }
 
   function setSidebarCollapsed(collapsed, { persist = true } = {}) {
@@ -2502,52 +2522,95 @@
   }
 
   async function applySession(session, { showGate = true, reloadData = false } = {}) {
+    const verificationGeneration = ++sessionVerificationGeneration;
+    const previousResolve = resolveSessionVerification;
+    previousResolve(Object.freeze({ verified: false, superseded: true }));
+    let resolveVerification;
+    sessionVerificationWaiter = new Promise(resolve => { resolveVerification = resolve; });
+    resolveSessionVerification = resolveVerification;
+    let verified = false;
+    const finishVerification = value => {
+      if (verificationGeneration === sessionVerificationGeneration) resolveVerification(Object.freeze({ verified: Boolean(value), superseded: false }));
+      return Boolean(value);
+    };
+    const isLatest = () => verificationGeneration === sessionVerificationGeneration;
     const previousUser = state.user;
     const previousProfileScope = profileScopeKey(state.profile);
     state.user = session?.user || null;
     state.profile = null;
     invalidateSearchIndex();
-    if (previousUser && !state.user) clearUiStorage('session_revoked');
-    if (state.user) {
-      try {
-        state.profile = await loadProfile(state.user);
-      } catch (error) {
+    try {
+      if (previousUser && !state.user) clearUiStorage('session_revoked');
+      if (state.user) {
         try {
-          await client.auth.signOut();
-        } finally {
+          const profile = await loadProfile(state.user);
+          if (!isLatest()) return false;
+          state.profile = profile;
+        } catch (error) {
+          if (!isLatest()) return false;
           clearLoadedSiteState({ invalidateSave: true });
           state.notifications = [];
           window.clearInterval(notificationTimer);
           renderCommentNotifications();
           updateMetrics();
-          clearUiStorage('profile_access_denied');
           state.user = null;
+          trustedState.profileRef = null;
+          trustedState.authEpoch += 1;
+          window.dispatchEvent(new CustomEvent('permissionout:trusted-invalidated', { detail: { authEpoch: trustedState.authEpoch } }));
           updateAccountUi();
-          if (showGate) showAuth(error.message);
+          try {
+            await client.auth.signOut();
+          } finally {
+            clearUiStorage('profile_access_denied');
+            if (showGate) showAuth(error.message);
+          }
+          return false;
         }
+      }
+      if (!isLatest()) return false;
+      const identityChanged = previousUser?.id !== state.user?.id;
+      const profileScopeChanged = previousProfileScope !== profileScopeKey(state.profile);
+      if (identityChanged || profileScopeChanged) {
+        trustedState.authEpoch += 1;
+        window.dispatchEvent(new CustomEvent('permissionout:trusted-invalidated', { detail: { authEpoch: trustedState.authEpoch } }));
+      }
+      trustedState.profileRef = state.profile;
+      if (identityChanged || profileScopeChanged) clearLoadedSiteState({ invalidateSave: true });
+      updateAccountUi();
+      if (!state.user) {
+        clearLoadedSiteState({ invalidateSave: true });
+        state.notifications = [];
+        window.clearInterval(notificationTimer);
+        renderCommentNotifications();
+        updateMetrics();
+        setHealth('รอเข้าสู่ระบบ');
+        setLoading(false);
+        if (showGate) showAuth();
         return false;
       }
+      if (reloadData || !state.loaded) {
+        try {
+          await loadSites(reloadData);
+        } catch (error) {
+          if (!isLatest()) return false;
+          setLoading(false);
+          setHealth('โหลดไม่สำเร็จ', 'error');
+          toast(`โหลดข้อมูลไม่สำเร็จ: ${error.message}`, 'error');
+          return false;
+        } finally {
+          if (isLatest() && state.loading) setLoading(false);
+        }
+      }
+      if (!isLatest()) return false;
+      restoreTransientStateOnce();
+      await loadCommentNotifications().catch(() => {});
+      if (!isLatest()) return false;
+      scheduleCommentNotifications();
+      verified = true;
+      return true;
+    } finally {
+      finishVerification(verified);
     }
-    const identityChanged = previousUser?.id !== state.user?.id;
-    const profileScopeChanged = previousProfileScope !== profileScopeKey(state.profile);
-    if (identityChanged || profileScopeChanged) clearLoadedSiteState({ invalidateSave: true });
-    updateAccountUi();
-    if (!state.user) {
-      clearLoadedSiteState({ invalidateSave: true });
-      state.notifications = [];
-      window.clearInterval(notificationTimer);
-      renderCommentNotifications();
-      updateMetrics();
-      setHealth('รอเข้าสู่ระบบ');
-      setLoading(false);
-      if (showGate) showAuth();
-      return false;
-    }
-    if (reloadData || !state.loaded) await loadSites(reloadData);
-    restoreTransientStateOnce();
-    await loadCommentNotifications().catch(() => {});
-    scheduleCommentNotifications();
-    return true;
   }
 
   for (const select of Object.values(filterElements)) {
@@ -2851,6 +2914,10 @@
     getCurrentProfile: () => state.profile,
     openModal,
     closeModal,
+    getModalOwner: () => modalOwner?.token ? Object.freeze({ token: modalOwner.token }) : null,
+    waitForSessionVerification: () => sessionVerificationWaiter,
+    releaseLoading,
+    isCurrentModal: (content, token) => Boolean(modalOwner && modalOwner.content === content && (!token || modalOwner.token === token) && !elements.modalBackdrop.hidden && modalOwner.authEpoch === trustedState.authEpoch && modalOwner.accountId === (state.user?.id || null) && modalOwner.role === (state.profile?.role || null) && modalOwner.permissions === JSON.stringify(state.profile?.permissions || {})), 
     toast,
     escapeHtml
   };

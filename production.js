@@ -384,6 +384,9 @@
   const ufmDatasetStatus = document.getElementById('ufmDatasetStatus');
   let currentUser = null;
   let currentProfile = null;
+  let sessionVerificationGeneration = 0;
+  let sessionVerificationWaiter = Promise.resolve(Object.freeze({ verified: true, superseded: false }));
+  let resolveSessionVerification = () => {};
   let currentProjectId = null;
   let dirty = false;
   let autoSaveTimer = null;
@@ -526,6 +529,8 @@
   modalRoot.innerHTML = '<div class="app-modal" role="dialog" aria-modal="true" aria-labelledby="appModalTitle"><div class="modal-head"><div><h2 id="appModalTitle"></h2><p id="appModalSubtitle"></p></div><button class="modal-close" type="button" aria-label="ปิด">×</button></div><div class="modal-body" id="appModalBody"></div></div>';
   document.body.appendChild(modalRoot);
   let modalLocked = false;
+  let modalOwner = null;
+  let modalGeneration = 0;
   let modalBackgroundState = [];
   const modalFocusableSelector = 'a[href],button:not([disabled]),input:not([disabled]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
   function visibleModalFocusable() {
@@ -1693,12 +1698,25 @@
     modalRoot.querySelector('.app-modal').classList.toggle('app-modal-wide', wide);
     modalRoot.classList.toggle('is-locked', modalLocked);
     modalRoot.classList.add('is-open');
+    if (modalOwner?.token) window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token: modalOwner.token }) } }));
+    modalOwner = { token: Symbol('modal-owner'), content, generation: ++modalGeneration, authEpoch: trustedState.authEpoch, profileRef: currentProfile, accountId: currentUser?.id || null, role: currentProfile?.role || null, permissions: JSON.stringify(currentProfile?.permissions || {}) };
     setModalBackgroundInert(true);
     const immediateFocusTarget = [...modalRoot.querySelectorAll(modalFocusableSelector)].find(node => {
       const style = getComputedStyle(node);
       return !node.hidden && !node.disabled && style.display !== 'none' && style.visibility !== 'hidden';
     });
     immediateFocusTarget?.focus();
+  }
+
+  function releaseLoading(content, token) {
+    const body = document.getElementById('appModalBody');
+    if (!token || !modalOwner || modalOwner.token !== token || modalOwner.content !== content || !modalRoot.classList.contains('is-open') || body.firstElementChild !== content || !content?.classList.contains('admin-users-loading')) return false;
+    modalRoot.classList.remove('is-open', 'is-locked');
+    setModalBackgroundInert(false);
+    body.replaceChildren();
+    window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token }) } }));
+    modalOwner = null;
+    return true;
   }
 
   function closeModal(force = false) {
@@ -1709,6 +1727,8 @@
     modalLocked = false;
     modalRoot.classList.remove('is-open', 'is-locked');
     setModalBackgroundInert(false);
+    if (modalOwner?.token) window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token: modalOwner.token }) } }));
+    modalOwner = null;
     if (returnFocusId) document.getElementById(returnFocusId)?.focus();
   }
   modalRoot.querySelector('.modal-close').addEventListener('click', () => closeModal());
@@ -2046,42 +2066,63 @@
   }
 
   async function applySession(session, { showGate = true } = {}) {
+    const verificationGeneration = ++sessionVerificationGeneration;
+    const previousResolve = resolveSessionVerification;
+    previousResolve(Object.freeze({ verified: false, superseded: true }));
+    let resolveVerification;
+    sessionVerificationWaiter = new Promise(resolve => { resolveVerification = resolve; });
+    resolveSessionVerification = resolveVerification;
+    let verified = false;
+    const finishVerification = value => {
+      if (verificationGeneration === sessionVerificationGeneration) resolveVerification(Object.freeze({ verified: Boolean(value), superseded: false }));
+      return Boolean(value);
+    };
+    const isLatest = () => verificationGeneration === sessionVerificationGeneration;
     const previousUser = currentUser;
     const previousProfile = currentProfile;
     currentUser = session?.user || null;
     currentProfile = null;
     currentProjectId = null;
-    if (previousUser && !currentUser) clearUiStorage('session_revoked');
-    if (currentUser) {
-      try {
-        await loadCurrentProfile(currentUser);
-      } catch (error) {
-        console.error('[permission-out] loadCurrentProfile failed:', error);
-        try { window.sessionStorage.setItem('permission-out:auth-error', String(error?.message || error).slice(0, 300)); } catch { /* ignore */ }
+    try {
+      if (previousUser && !currentUser) clearUiStorage('session_revoked');
+      if (currentUser) {
         try {
-          await client.auth.signOut();
-        } finally {
-          clearUiStorage('profile_access_denied');
+          const verifiedProfile = await loadCurrentProfile(currentUser);
+          if (!isLatest()) return false;
+          currentProfile = verifiedProfile;
+        } catch (error) {
+          if (!isLatest()) return false;
+          console.error('[permission-out] loadCurrentProfile failed:', error);
+          try { window.sessionStorage.setItem('permission-out:auth-error', String(error?.message || error).slice(0, 300)); } catch { /* ignore */ }
           currentUser = null;
           currentProfile = null;
           trustedSync(null, null, 'profile_access_denied');
           updateAccountUI();
           setSaveState('ไม่สามารถเข้าสู่ระบบได้', 'dirty');
-          if (showGate) showAuth(error?.message || error);
+          try {
+            await client.auth.signOut();
+          } finally {
+            clearUiStorage('profile_access_denied');
+            if (showGate) showAuth(error?.message || error);
+          }
+          return false;
         }
-        return false;
       }
+      if (!isLatest()) return false;
+      const sessionTupleChanged = previousUser?.id !== currentUser?.id
+        || previousProfile?.role !== currentProfile?.role
+        || JSON.stringify(previousProfile?.permissions || {}) !== JSON.stringify(currentProfile?.permissions || {});
+      if (previousUser && sessionTupleChanged) workspaceRemove();
+      if (sessionTupleChanged) workspaceBinding = null;
+      trustedSync(currentUser, currentProfile, currentUser ? 'session_verified' : 'session_revoked');
+      updateAccountUI();
+      setSaveState(currentUser ? 'Cloud พร้อมใช้งาน' : 'กรุณาเข้าสู่ระบบ', currentUser ? 'saved' : 'dirty');
+      if (!currentUser && showGate && cloudRequired) showAuth();
+      verified = Boolean(currentUser);
+      return verified;
+    } finally {
+      finishVerification(verified);
     }
-    const sessionTupleChanged = previousUser?.id !== currentUser?.id
-      || previousProfile?.role !== currentProfile?.role
-      || JSON.stringify(previousProfile?.permissions || {}) !== JSON.stringify(currentProfile?.permissions || {});
-    if (previousUser && sessionTupleChanged) workspaceRemove();
-    if (sessionTupleChanged) workspaceBinding = null;
-    trustedSync(currentUser, currentProfile, currentUser ? 'session_verified' : 'session_revoked');
-    updateAccountUI();
-    setSaveState(currentUser ? 'Cloud พร้อมใช้งาน' : 'กรุณาเข้าสู่ระบบ', currentUser ? 'saved' : 'dirty');
-    if (!currentUser && showGate && cloudRequired) showAuth();
-    return Boolean(currentUser);
   }
 
   function showAuth(initialError = '') {
@@ -2181,6 +2222,10 @@
     canAccessModule,
     openModal,
     closeModal,
+    getModalOwner: () => modalOwner?.token ? Object.freeze({ token: modalOwner.token }) : null,
+    waitForSessionVerification: () => sessionVerificationWaiter,
+    releaseLoading,
+    isCurrentModal: (content, token) => Boolean(modalOwner && modalOwner.content === content && (!token || modalOwner.token === token) && modalRoot.classList.contains('is-open') && modalOwner.authEpoch === trustedState.authEpoch && modalOwner.accountId === (currentUser?.id || null) && modalOwner.role === (currentProfile?.role || null) && modalOwner.permissions === JSON.stringify(currentProfile?.permissions || {})), 
     toast,
     escapeHtml
   };

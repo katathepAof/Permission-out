@@ -6,7 +6,23 @@
     { key: 'mod2', label: 'MOD 2', description: 'Site Facility, แผนที่ และรายงาน' }
   ];
   const state = { users: [], requests: [], search: '', activeTab: 'overview' };
+  let operationGeneration = 0;
+  let activeOperation = null;
   const context = () => window.permissionOutAdminContext;
+  const releaseActiveOperation = event => {
+    const operation = activeOperation;
+    const owner = event?.detail?.owner;
+    if (!operation || operation.context !== context() || operation.rebinding) return;
+    if (!owner?.token || operation.owner?.token !== owner.token) return;
+    operation.context.releaseLoading?.(operation.content, owner.token);
+    activeOperation = null;
+  };
+  window.addEventListener?.('permissionout:admin-modal-released', releaseActiveOperation);
+  window.addEventListener?.('permissionout:trusted-invalidated', () => {
+    const operation = activeOperation;
+    if (!operation || operation.context !== context() || !operation.owner?.token) return;
+    if (operation.context.releaseLoading?.(operation.content, operation.owner.token)) activeOperation = null;
+  });
   const currentRole = () => context()?.getCurrentProfile?.()?.role || 'user';
   const isAdmin = () => currentRole() === 'admin';
   const isManager = (role = currentRole()) => role === 'admin' || role === 'super_user';
@@ -308,6 +324,9 @@
   }
 
   function renderManager() {
+    const host = context();
+    const operation = activeOperation?.context === host ? activeOperation : null;
+    if (operation) operation.rebinding = true;
     const root = el('div', 'admin-console');
     const hero = el('header', 'admin-console-hero');
     const copy = el('div');
@@ -320,7 +339,14 @@
     const body = el('div', 'admin-console-body');
     body.appendChild(state.activeTab === 'users' ? renderUsers() : state.activeTab === 'requests' ? renderRequests() : state.activeTab === 'system' ? renderSystem() : renderOverview());
     root.append(hero, nav, body);
-    context().openModal('ศูนย์จัดการระบบ', 'ผู้ใช้ สิทธิ์ การอนุมัติ โมดูล และข้อมูลกลางในพื้นที่เดียว', root, true);
+    host.openModal('ศูนย์จัดการระบบ', 'ผู้ใช้ สิทธิ์ การอนุมัติ โมดูล และข้อมูลกลางในพื้นที่เดียว', root, true);
+    if (operation?.rebinding) {
+      activeOperation = operation;
+      operation.content = root;
+      operation.owner = host.getModalOwner?.() || null;
+      operation.phase = 'ready';
+      operation.rebinding = false;
+    }
     document.querySelector('.app-modal')?.classList.add('app-modal-admin-center');
   }
 
@@ -330,20 +356,49 @@
   }
 
   async function loadManager() {
-    context().openModal('ศูนย์จัดการระบบ', 'กำลังโหลดผู้ใช้และคำขออนุมัติ', el('div', 'admin-users-loading', 'กำลังเตรียมศูนย์จัดการระบบ…'), true);
+    const host = context();
+    if (!host || !isManager()) return;
+    if (activeOperation && activeOperation.context === host && activeOperation.phase !== 'error' && host.isCurrentModal?.(activeOperation.content)) return;
+    const loading = el('div', 'admin-users-loading', 'กำลังเตรียมศูนย์จัดการระบบ…');
+    host.openModal('ศูนย์จัดการระบบ', 'กำลังโหลดผู้ใช้และคำขออนุมัติ', loading, true);
+    const operation = { context: host, owner: host.getModalOwner?.() || null, content: loading, phase: 'loading', generation: ++operationGeneration };
+    activeOperation = operation;
+    const isCurrent = () => activeOperation === operation && operation.context === context() && host.isCurrentModal?.(operation.content, operation.owner?.token);
     try {
       const [usersPayload, requestsPayload] = await Promise.all([adminApi('/api/admin/users?perPage=100'), adminApi('/api/admin/user-requests')]);
+      let verification = await (host.waitForSessionVerification?.() || Promise.resolve({ verified: true, superseded: false }));
+      while (verification?.superseded) verification = await (host.waitForSessionVerification?.() || Promise.resolve({ verified: true, superseded: false }));
+      if (!verification?.verified || !isCurrent()) {
+        if (activeOperation === operation) {
+          operation.context.releaseLoading?.(operation.content, operation.owner?.token);
+          activeOperation = null;
+        }
+        return;
+      }
       state.users = usersPayload.users || [];
       state.requests = requestsPayload.requests || [];
       renderManager();
     } catch (error) {
+      if (!isCurrent()) {
+        if (activeOperation === operation) {
+          operation.context.releaseLoading?.(operation.content, operation.owner?.token);
+          activeOperation = null;
+        }
+        return;
+      }
       const failed = el('div', 'admin-users-error');
       failed.append(el('strong', '', 'เปิดศูนย์จัดการระบบไม่สำเร็จ'), el('span', '', error.message));
       const retry = el('button', 'modal-primary', 'ลองใหม่');
       retry.type = 'button';
       retry.addEventListener('click', loadManager);
       failed.appendChild(retry);
-      context().openModal('ศูนย์จัดการระบบ', 'เกิดข้อผิดพลาด', failed, true);
+      operation.rebinding = true;
+      host.openModal('ศูนย์จัดการระบบ', 'เกิดข้อผิดพลาด', failed, true);
+      activeOperation = operation;
+      operation.content = failed;
+      operation.owner = host.getModalOwner?.() || null;
+      operation.phase = 'error';
+      operation.rebinding = false;
     }
   }
 
