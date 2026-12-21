@@ -1506,11 +1506,15 @@ table.report.hide-col-11 th:nth-child(11),table.report.hide-col-11 td:nth-child(
   }
   /* Loading feedback must remain perceptible even when decorative motion is reduced. */
   .analysis-loading-ring{
-    animation:none!important;
+    animation-name:analysisLoadingSpin!important;
+    animation-duration:.95s!important;
+    animation-timing-function:linear!important;
     animation-iteration-count:infinite!important;
   }
   .analysis-loading-track::after{
-    animation:none!important;
+    animation-name:analysisLoadingTrack!important;
+    animation-duration:1.25s!important;
+    animation-timing-function:ease-in-out!important;
     animation-iteration-count:infinite!important;
   }
 }

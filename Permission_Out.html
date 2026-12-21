@@ -511,7 +511,7 @@ body.is-analysis-loading{overflow:hidden;}
 .analysis-loading-track::after{content:"";display:block;width:42%;height:100%;border-radius:inherit;background:linear-gradient(90deg,var(--gold),var(--gold-bright));animation:analysisLoadingTrack 1.25s ease-in-out infinite;}
 @keyframes analysisLoadingSpin{to{transform:rotate(360deg);}}
 @keyframes analysisLoadingTrack{0%{transform:translateX(-110%);}100%{transform:translateX(350%);}}
-@media (prefers-reduced-motion:reduce){.analysis-loading-ring,.analysis-loading-track::after{animation:none!important}.map-focus-toggle,.card,.map-frame{transition:none!important}}
+@media (prefers-reduced-motion:reduce){.analysis-loading-ring{animation:analysisLoadingSpin .95s linear infinite!important}.analysis-loading-track::after{animation:analysisLoadingTrack 1.25s ease-in-out infinite!important}.map-focus-toggle,.card,.map-frame{transition:none!important}}
 
 #errBox{
   display:none;

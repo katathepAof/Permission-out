@@ -817,4 +817,16 @@ html[data-theme="light"] body.mod2-body .mod1-route-filters{border-color:rgba(25
 }
 @media (prefers-reduced-motion:reduce){
   .mod2-body *,.mod2-body *::before,.mod2-body *::after{animation-duration:0s!important;transition-duration:0s!important;}
+  .mod2-body .loading-spinner{
+    animation-name:spin!important;
+    animation-duration:.8s!important;
+    animation-iteration-count:infinite!important;
+    animation-timing-function:linear!important;
+  }
+  .mod2-body .map-card.is-rendering::after{
+    animation-name:map-progress!important;
+    animation-duration:.65s!important;
+    animation-iteration-count:infinite!important;
+    animation-timing-function:ease-in-out!important;
+  }
 }
