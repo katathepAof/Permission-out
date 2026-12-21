@@ -1059,6 +1059,48 @@ function mod2BboxParam(searchParams) {
   return bbox;
 }
 
+async function activeMod2Catalog(request, env) {
+  const { supabase, access } = await requireModuleAccess(request, env, 'mod2', 'view');
+  const datasets = await supabase.from('mod2_site_datasets').select('id,active_version_id,updated_at').not('active_version_id', 'is', null).order('id');
+  if (datasets.error) throw datasets.error;
+  const versionIds = (datasets.data || []).map(item => item.active_version_id);
+  const versions = versionIds.length
+    ? await supabase.from('mod2_site_versions').select('id,dataset_id,row_count,snapshot_path,snapshot_sha256,snapshot_bytes,snapshot_built_at,snapshot_admin_path,snapshot_admin_sha256,snapshot_admin_bytes,snapshot_admin_built_at').in('id', versionIds)
+    : { data: [], error: null };
+  if (versions.error) throw versions.error;
+  const byId = new Map((versions.data || []).map(version => [version.id, version]));
+  const item = (datasets.data || [])[0];
+  if (!item) return jsonResponse({ schema: 1, datasetId: null, versionId: null, count: 0, updatedAt: null, snapshotUrl: null, snapshotSha256: null, snapshotBytes: null, snapshotAudience: null });
+  const version = byId.get(item.active_version_id) || {};
+  const admin = isManagementRole(access.role) && version.snapshot_admin_path && version.snapshot_admin_sha256 && version.snapshot_admin_bytes != null && version.snapshot_admin_built_at;
+  const audience = admin ? 'admin' : 'viewer';
+  const sha = admin ? version.snapshot_admin_sha256 : version.snapshot_sha256;
+  const bytes = admin ? version.snapshot_admin_bytes : version.snapshot_bytes;
+  const builtAt = admin ? version.snapshot_admin_built_at : version.snapshot_built_at;
+  return jsonResponse({ schema: 1, datasetId: item.id, versionId: version.id || item.active_version_id, count: Number(version.row_count || 0), updatedAt: builtAt || item.updated_at, snapshotUrl: sha && bytes != null && builtAt ? `/api/mod2/snapshots/${version.id || item.active_version_id}/${audience}/${sha.slice(0, 8)}.json.gz` : null, snapshotSha256: sha || null, snapshotBytes: bytes == null ? null : Number(bytes), snapshotAudience: sha && bytes != null && builtAt ? audience : null });
+}
+
+async function activeMod2Snapshot(request, env, versionId, audience, sha8) {
+  const { supabase, access } = await requireModuleAccess(request, env, 'mod2', 'view');
+  if (!UUID_PATTERN.test(versionId) || !SHA8_PATTERN.test(sha8) || !['admin', 'viewer'].includes(audience)) throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  if (audience === 'admin' && !isManagementRole(access.role)) throw new HttpError(403, 'ไม่มีสิทธิ์ดู Snapshot ผู้ดูแล', 'permission_denied');
+  const versionResult = await supabase.from('mod2_site_versions').select('id,dataset_id,status,snapshot_path,snapshot_sha256,snapshot_bytes,snapshot_built_at,snapshot_admin_path,snapshot_admin_sha256,snapshot_admin_bytes,snapshot_admin_built_at').eq('id', versionId).maybeSingle();
+  if (versionResult.error) throw versionResult.error;
+  const version = versionResult.data;
+  if (!version) throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  const dataset = await supabase.from('mod2_site_datasets').select('id,active_version_id').eq('id', version.dataset_id).maybeSingle();
+  if (dataset.error) throw dataset.error;
+  if (!dataset.data || (!isManagementRole(access.role) && dataset.data.active_version_id !== version.id)) throw new HttpError(404, 'ไม่พบเวอร์ชันข้อมูลที่เผยแพร่แล้ว', 'snapshot_missing');
+  const prefix = audience === 'admin' ? 'snapshot_admin' : 'snapshot';
+  const path = version[`${prefix}_path`]; const sha = version[`${prefix}_sha256`]; const bytes = version[`${prefix}_bytes`]; const builtAt = version[`${prefix}_built_at`];
+  if (!path || !sha || bytes == null || !builtAt || !sha.startsWith(sha8)) throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  const etag = `"${sha}"`;
+  const headers = { ETag: etag, 'Cache-Control': 'private, max-age=31536000, immutable', 'X-Content-Type-Options': 'nosniff' };
+  if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers });
+  const downloaded = await supabase.storage.from(SNAPSHOT_BUCKET).download(path);
+  if (downloaded.error || !downloaded.data) throw new HttpError(503, 'โหลด Snapshot ไม่สำเร็จ กรุณาลองใหม่', 'storage_unavailable', true);
+  return new Response(downloaded.data.stream(), { status: 200, headers: { ...headers, 'Content-Type': 'application/octet-stream', 'Content-Length': String(bytes) } });
+}
 async function activeMod2Sites(request, env) {
   const { supabase, access } = await requireModuleAccess(request, env, 'mod2', 'view');
   const url = new URL(request.url);
@@ -1583,6 +1625,12 @@ async function handleDataApi(request, env, url) {
 }
 
 async function handleMod2Api(request, env, url) {
+  const snapshotMatch = url.pathname.match(/^\/api\/mod2\/snapshots\/([^/]+)\/(admin|viewer)\/([a-f0-9]{8})\.json\.gz$/i);
+  if (snapshotMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+    const response = await activeMod2Snapshot(request, env, snapshotMatch[1], snapshotMatch[2].toLowerCase(), snapshotMatch[3].toLowerCase());
+    return request.method === 'HEAD' && response.status === 200 ? new Response(null, { status: 200, headers: response.headers }) : response;
+  }
+  if (request.method === 'GET' && url.pathname === '/api/mod2/catalog') return activeMod2Catalog(request, env);
   if (request.method === 'GET' && url.pathname === '/api/mod2/sites') return activeMod2Sites(request, env);
   if (request.method === 'GET' && url.pathname === '/api/mod2/comments/notifications') return listMod2CommentNotifications(request, env);
   const commentMatch = url.pathname.match(/^\/api\/mod2\/sites\/(\d+)\/comments$/);
@@ -1660,7 +1708,7 @@ export default {
         const message = migrationMissing
           ? 'ยังไม่ได้ติดตั้ง MOD 2 migration ใน Supabase'
           : status === 500 ? 'โหลดข้อมูล MOD 2 ไม่สำเร็จ กรุณาลองใหม่' : error.message;
-        return jsonResponse({ error: { code, message } }, status);
+        return jsonResponse({ error: { code, message, ...(error?.retryable ? { retryable: true } : {}) } }, status);
       }
     }
 

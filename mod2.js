@@ -1123,6 +1123,34 @@
     return site;
   }
 
+  function snapshotRowsToSites(payload, trusted) {
+    if (payload?.schema !== 1 || payload?.kind !== 'mod2' || payload.versionId !== trusted.versionId || !Array.isArray(payload.keys) || !Array.isArray(payload.rows) || payload.rows.length !== payload.count) throw new Error('ข้อมูล Snapshot MOD 2 ไม่ถูกต้อง');
+    const sites = payload.rows.map(row => {
+      if (!Array.isArray(row) || row.length !== 7 || !Array.isArray(row[6])) throw new Error('แถว Snapshot MOD 2 ไม่ถูกต้อง');
+      const properties = {};
+      for (const pair of row[6]) {
+        if (!Array.isArray(pair) || !Number.isInteger(pair[0]) || pair[0] < 0 || pair[0] >= payload.keys.length) throw new Error('ฟิลด์ Snapshot MOD 2 ไม่ถูกต้อง');
+        properties[payload.keys[pair[0]]] = pair[1];
+      }
+      return featureToSite({ type: 'Feature', id: row[0], geometry: { type: 'Point', coordinates: [row[5], row[4]] }, properties: { ...properties, source_index: row[1], site_code: row[2], site_name: row[3], latitude: row[4], longitude: row[5] } });
+    });
+    let previousId = 0;
+    for (const site of sites) {
+      if (Number(site.id) <= previousId) throw new Error('Snapshot MOD 2 มี ID ไม่เรียงตามลำดับ');
+      previousId = Number(site.id);
+    }
+    return sites;
+  }
+
+  async function loadMod2Snapshot(catalog, trusted) {
+    if (!catalog?.snapshotUrl) return null;
+    const response = await authenticatedFetch(catalog.snapshotUrl);
+    if (!response.ok) throw new Error(`Snapshot MOD 2 HTTP ${response.status}`);
+    if (!response.body || typeof DecompressionStream === 'undefined') throw new Error('Browser does not support MOD 2 snapshots');
+    const payload = await new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).json();
+    if (payload.count !== catalog.count) throw new Error('จำนวน Snapshot MOD 2 ไม่ตรงกับ catalog');
+    return snapshotRowsToSites(payload, { ...trusted, versionId: catalog.versionId });
+  }
   function validateSitePage(payload, after, previousId, trusted) {
     if (!payload || payload.type !== 'FeatureCollection' || !Array.isArray(payload.features)) {
       throw new Error('ข้อมูล Site ไม่ใช่ FeatureCollection');
@@ -1165,13 +1193,21 @@
     setHealth('กำลังโหลด');
     elements.reloadBtn.disabled = true;
     try {
-      const sites = [];
-      let after = 0;
-      let page = 0;
-      let previousId = 0;
-      let sawNonemptyPage = false;
-      let terminal = false;
-      do {
+      let sites = null;
+      try {
+        const catalog = await authenticatedJson('/api/mod2/catalog');
+        sites = await loadMod2Snapshot(catalog, trusted);
+      } catch (snapshotError) {
+        if (snapshotError.name === 'AbortError' || /ถูกแทนที่|ownership/i.test(snapshotError.message || '')) throw snapshotError;
+      }
+      if (!sites) {
+        sites = [];
+        let after = 0;
+        let page = 0;
+        let previousId = 0;
+        let sawNonemptyPage = false;
+        let terminal = false;
+        do {
         const payload = await authenticatedJson(`/api/mod2/sites?after=${after}&limit=200`);
         if (requestId !== state.loadRequestId || trusted.accountId !== state.user?.id || trusted.scope !== profileScopeKey(state.profile)) throw new Error('การโหลดข้อมูล Site ถูกแทนที่');
         const { pageSites, nextAfter } = validateSitePage(payload, after, previousId, trusted);
@@ -1190,6 +1226,7 @@
         if (nextAfter === null) throw new Error('ข้อมูล Site จบหน้าโดยไม่มีหลักฐาน terminal ที่ตรวจสอบได้');
       } while (after > 0);
       if (!terminal) throw new Error('ข้อมูล Site ยังไม่ครบถ้วน');
+      }
 
       if (requestId !== state.loadRequestId) return;
       state.sites = sites;
