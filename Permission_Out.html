@@ -1858,7 +1858,24 @@ function haversineMeters(lon1, lat1, lon2, lat2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+const geometryLengthCache = new WeakMap();
+function geometryLengths(coords) {
+  let cached = geometryLengthCache.get(coords);
+  if (cached) return cached;
+  const segLens = new Array(Math.max(0, coords.length - 1));
+  let total = 0;
+  for (let i = 0; i < coords.length - 1; i++) {
+    const d = haversineMeters(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+    segLens[i] = d;
+    total += d;
+  }
+  cached = { segLens, total };
+  geometryLengthCache.set(coords, cached);
+  return cached;
+}
+
 function lineLengthMeters(coords) {
+  if (typeof geometryLengths === 'function') return geometryLengths(coords).total;
   let total = 0;
   for (let i = 0; i < coords.length - 1; i++) {
     total += haversineMeters(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
@@ -1871,13 +1888,8 @@ function lineLengthMeters(coords) {
 function sampleLine(coords, interval) {
   const samples = [];
   if (coords.length < 2) return samples;
-  const segLens = new Array(coords.length - 1);
-  let total = 0;
-  for (let i = 0; i < coords.length - 1; i++) {
-    const d = haversineMeters(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
-    segLens[i] = d;
-    total += d;
-  }
+  const segLens = geometryLengths(coords).segLens;
+  const total = geometryLengths(coords).total;
   if (total === 0) return samples;
 
   let segIdx = 0, segStart = 0, target = 0;
@@ -1948,6 +1960,86 @@ function buildSegmentIndex(lines, cellSizeMeters) {
   const index = createEmptyIndex(cellSizeMeters);
   for (const line of lines) addLineToIndex(index, line);
   return index;
+}
+
+function throwIfAnalysisAborted(signal) {
+  if (signal?.aborted) throw new DOMException('Analysis cancelled', 'AbortError');
+}
+
+async function cooperativeStep(signal, state) {
+  throwIfAnalysisAborted(signal);
+  if (performance.now() - state.lastYield < 50) return;
+  state.lastYield = performance.now();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  throwIfAnalysisAborted(signal);
+}
+
+async function buildSegmentIndexCooperative(lines, cellSizeMeters, signal, state) {
+  const index = createEmptyIndex(cellSizeMeters);
+  for (const line of lines) {
+    const coords = line.coords;
+    const cellSizeDeg = index.cellSizeDeg;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p1 = coords[i], p2 = coords[i + 1];
+      const seg = { p1, p2 };
+      const minX = Math.min(p1[0], p2[0]), maxX = Math.max(p1[0], p2[0]);
+      const minY = Math.min(p1[1], p2[1]), maxY = Math.max(p1[1], p2[1]);
+      const cx1 = Math.floor(minX / cellSizeDeg), cx2 = Math.floor(maxX / cellSizeDeg);
+      const cy1 = Math.floor(minY / cellSizeDeg), cy2 = Math.floor(maxY / cellSizeDeg);
+      for (let cx = cx1; cx <= cx2; cx++) {
+        for (let cy = cy1; cy <= cy2; cy++) {
+          const key = cx + ',' + cy;
+          let arr = index.grid.get(key);
+          if (!arr) { arr = []; index.grid.set(key, arr); }
+          arr.push(seg);
+          await cooperativeStep(signal, state);
+        }
+      }
+    }
+  }
+  index.empty = false;
+  return index;
+}
+
+async function sampleLineCooperative(coords, interval, signal, state) {
+  const samples = [];
+  if (coords.length < 2) return samples;
+  let cached = geometryLengthCache.get(coords);
+  if (!cached) {
+    const segLens = new Array(coords.length - 1);
+    let total = 0;
+    for (let i = 0; i < coords.length - 1; i++) {
+      const d = haversineMeters(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+      segLens[i] = d;
+      total += d;
+      await cooperativeStep(signal, state);
+    }
+    cached = { segLens, total };
+    geometryLengthCache.set(coords, cached);
+  } else {
+    throwIfAnalysisAborted(signal);
+  }
+  const { segLens, total } = cached;
+  if (total === 0) return samples;
+  let segIdx = 0, segStart = 0, target = 0;
+  while (target <= total) {
+    while (segIdx < segLens.length && segStart + segLens[segIdx] < target) {
+      segStart += segLens[segIdx];
+      segIdx++;
+      await cooperativeStep(signal, state);
+    }
+    if (segIdx >= segLens.length) break;
+    const segLen = segLens[segIdx];
+    const t = segLen > 0 ? (target - segStart) / segLen : 0;
+    const p1 = coords[segIdx], p2 = coords[segIdx + 1];
+    samples.push({ dist: target, coord: [p1[0] + (p2[0] - p1[0]) * t, p1[1] + (p2[1] - p1[1]) * t] });
+    target += interval;
+    await cooperativeStep(signal, state);
+  }
+  if (samples.length === 0 || samples[samples.length - 1].dist < total) {
+    samples.push({ dist: total, coord: coords[coords.length - 1] });
+  }
+  return samples;
 }
 
 // Only need a boolean "is this point within `threshold` meters of any segment?" —
@@ -2763,21 +2855,39 @@ function segmentsFromLinesDirect(lines, status) {
 //   - New    = ช่วงที่ "มีในฐาน แต่ไม่มีในเปรียบเทียบ" (เดินตามเส้นฐาน หาจุดที่ไม่มีเส้นเปรียบเทียบใกล้)
 //   - Remove = ช่วงที่ "มีในเปรียบเทียบ แต่ไม่มีในฐาน" (เดินตามเส้นเปรียบเทียบ หาจุดที่ไม่มีเส้นฐานใกล้)
 //   - ช่วงที่มีทั้งคู่ (เหมือนกัน/ทับกันภายใน threshold) จะถูกซ่อน ไม่นำมาแสดง
-function analyzeDiff(linesBase, linesCompare, threshold, interval) {
+async function analyzeDiff(linesBase, linesCompare, threshold, interval, signal) {
   const cellSizeMeters = Math.max(threshold * 1.5, 30);
-  const indexBase = buildSegmentIndex(linesBase, cellSizeMeters);
-  const indexCompare = buildSegmentIndex(linesCompare, cellSizeMeters);
+  const yieldState = { lastYield: performance.now() };
+  const indexBase = await buildSegmentIndexCooperative(linesBase, cellSizeMeters, signal, yieldState);
+  throwIfAnalysisAborted(signal);
+  const indexCompare = await buildSegmentIndexCooperative(linesCompare, cellSizeMeters, signal, yieldState);
+  throwIfAnalysisAborted(signal);
   const segments = [];
 
   // เดินตามชุด `lines`: ช่วงที่ไม่มีเส้นตรงข้ามใกล้ = uncoveredStatus, ช่วงที่มี = coveredStatus
   // ('' = ไม่ emit) — ใช้ป้องกันการซ้ำของช่วง "เหมือนกัน" โดย emit เฉพาะตอนเดินฝั่งฐาน
-  const walk = (lines, otherIndex, uncoveredStatus, coveredStatus) => {
+  const yieldCompute = () => {
+    throwIfAnalysisAborted(signal);
+    if (performance.now() - yieldState.lastYield < 50) return null;
+    yieldState.lastYield = performance.now();
+    return new Promise(resolve => window.setTimeout(resolve, 0));
+  };
+  const walk = async (lines, otherIndex, uncoveredStatus, coveredStatus) => {
     for (const line of lines) {
       const coords = line.coords;
       if (coords.length < 2) continue;
-      const samples = sampleLine(coords, interval);
+      const samples = await sampleLineCooperative(coords, interval, signal, yieldState);
+      throwIfAnalysisAborted(signal);
       if (samples.length === 0) continue;
-      const coverage = samples.map(s => isWithinThreshold(s.coord, otherIndex, threshold));
+      const coverage = [];
+      for (const sample of samples) {
+        const pendingYield = yieldCompute();
+        if (pendingYield) {
+          await pendingYield;
+          throwIfAnalysisAborted(signal);
+        }
+        coverage.push(isWithinThreshold(sample.coord, otherIndex, threshold));
+      }
       const coveredCount = coverage.filter(Boolean).length;
       // Classify the original Placemark once, so every emitted piece clearly says
       // whether its parent route partly overlaps, does not overlap, or fully overlaps.
@@ -2810,8 +2920,10 @@ function analyzeDiff(linesBase, linesCompare, threshold, interval) {
     }
   };
 
-  walk(linesBase, indexCompare, 'new', 'same');   // ฐาน: ไม่มีคู่→New, มีคู่→Same
-  walk(linesCompare, indexBase, 'remove', '');    // เปรียบเทียบ: ไม่มีคู่→Remove, มีคู่→ข้าม (Same แสดงจากฝั่งฐานแล้ว)
+  await walk(linesBase, indexCompare, 'new', 'same');   // ฐาน: ไม่มีคู่→New, มีคู่→Same
+  throwIfAnalysisAborted(signal);
+  await walk(linesCompare, indexBase, 'remove', '');    // เปรียบเทียบ: ไม่มีคู่→Remove, มีคู่→ข้าม (Same แสดงจากฝั่งฐานแล้ว)
+  throwIfAnalysisAborted(signal);
   return { segments };
 }
 
@@ -4332,15 +4444,18 @@ async function runAnalysis(options = {}) {
       'ระบบกำลังประมวลผลระยะทางและค่าบริการ'
     );
     if (!singleFileMode) {
-      resB = analyzeDiff(linesA, linesB, threshold, interval);
+      resB = await analyzeDiff(linesA, linesB, threshold, interval, controller.signal);
+      throwIfAnalysisAborted(controller.signal);
     } else if (hasCompare) {
       resB = segmentsFromLinesDirect(linesB, 'remove'); // มีเฉพาะ C/D → ไม่มีในฐาน → Remove
     } else {
       resB = segmentsFromLinesDirect(linesA, 'new');    // มีเฉพาะ A/B → ไม่มีในเปรียบเทียบ → New
     }
+    throwIfAnalysisAborted(controller.signal);
     if (!singleFileMode && reportOverlapModes.has('overlap-only')) {
       resB = { segments: resB.segments.filter(seg => seg.status === 'same').map(seg => ({ ...seg, overlapType: 'full' })) };
     }
+    throwIfAnalysisAborted(controller.signal);
     const elapsedMs = Math.round(performance.now() - t0);
     if (!ownsAnalysis()) return;
 
