@@ -153,9 +153,43 @@ globalThis.fetch = async (input, init = {}) => {
   }
   if (url.pathname === '/rest/v1/mod2_sites') return Response.json([{ id: 10, version_id: 1 }]);
   if (url.pathname === '/rest/v1/mod2_site_datasets') return Response.json([{ id: 1, active_version_id: 1 }]);
+  if (url.pathname === '/rest/v1/managed_dataset_versions') return Response.json([{
+    id: '00000000-0000-1000-8000-000000000001', dataset_id: '00000000-0000-1000-8000-000000000002',
+    status: 'published', snapshot_path: 'mod1/test/version.json.gz',
+    snapshot_sha256: '01234567' + 'a'.repeat(56), snapshot_bytes: 4, snapshot_built_at: '2026-01-01T00:00:00Z'
+  }]);
+  if (url.pathname === '/rest/v1/managed_datasets') return Response.json([{
+    id: '00000000-0000-1000-8000-000000000002', active_version_id: '00000000-0000-1000-8000-000000000001'
+  }]);
+  if (url.pathname === '/storage/v1/object/permission-out-snapshots/mod1/test/version.json.gz') {
+    return new Response(new Uint8Array([31, 139, 8, 0]), { headers: { 'Content-Type': 'application/octet-stream' } });
+  }
   throw new Error(`Unexpected Supabase stub request: ${url}`);
 };
 const commentEnv = { ...env, SUPABASE_SERVICE_ROLE_KEY: 'service-role-test' };
+const snapshotHeaders = { Authorization: 'Bearer admin', 'Accept-Encoding': 'gzip' };
+const snapshotUrl = 'https://example.com/api/data/snapshots/00000000-0000-1000-8000-000000000001/01234567.json.gz';
+const fullSnapshotEtag = `"${'01234567' + 'a'.repeat(56)}"`;
+const snapshotResponse = await worker.fetch(new Request(snapshotUrl, { headers: snapshotHeaders }), commentEnv);
+if (snapshotResponse.status !== 200
+  || snapshotResponse.headers.get('Content-Type') !== 'application/octet-stream'
+  || snapshotResponse.headers.has('Content-Encoding')
+  || snapshotResponse.headers.get('ETag') !== fullSnapshotEtag
+  || snapshotResponse.headers.get('Content-Length') !== '4'
+  || snapshotResponse.headers.get('Cache-Control') !== 'private, max-age=31536000, immutable'
+  || snapshotResponse.headers.get('X-Content-Type-Options') !== 'nosniff') {
+  throw new Error('Snapshot binary response headers failed');
+}
+const snapshot304 = await worker.fetch(new Request(snapshotUrl, {
+  headers: { ...snapshotHeaders, 'If-None-Match': fullSnapshotEtag }
+}), commentEnv);
+if (snapshot304.status !== 304 || snapshot304.headers.has('Content-Encoding')) throw new Error('Snapshot 304 headers failed');
+const snapshotHead = await worker.fetch(new Request(snapshotUrl, { method: 'HEAD', headers: snapshotHeaders }), commentEnv);
+if (snapshotHead.status !== 200 || snapshotHead.body !== null || snapshotHead.headers.get('Content-Length') !== '4') {
+  throw new Error('Snapshot HEAD response failed');
+}
+console.log('Snapshot binary/ETag/304/HEAD tests passed');
+
 async function commentRequest(token, method, id = commentId) {
   const response = await worker.fetch(new Request(`https://example.com/api/mod2/comments/${id}`, {
     method, headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },

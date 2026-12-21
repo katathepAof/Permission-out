@@ -129,15 +129,12 @@ async function processVersion(supabase, item, outputDir, upload, verifyStored) {
       const existingBytes = Buffer.from(await existing.data.arrayBuffer());
       if (hash(existingBytes) !== sha) throw new Error(`Stale snapshot metadata for ${version.id}: ${version.snapshot_path} hash does not match ${sha}; repair metadata before retrying`);
     } else {
-      const listed = await bucket.list('', { limit: 1 });
-      if (listed.error && !/not found|does not exist/i.test(listed.error.message || '')) throw listed.error;
-      if (listed.error) { const created = await supabase.storage.createBucket(BUCKET, { public: false }); if (created.error && !/already exists/i.test(created.error.message || '')) throw created.error; }
       const put = await bucket.upload(path, bytes, { contentType: 'application/json', contentEncoding: 'gzip', upsert: true });
       if (put.error) throw put.error;
       const downloaded = await bucket.download(path); if (downloaded.error) throw downloaded.error;
       const downloadedBytes = Buffer.from(await downloaded.data.arrayBuffer());
       if (hash(downloadedBytes) !== sha) throw new Error('Uploaded snapshot hash verification failed');
-      const updated = await supabase.from('managed_dataset_versions').update({ snapshot_path: path, snapshot_sha256: sha, snapshot_bytes: bytes.length, snapshot_built_at: new Date().toISOString() }).eq('id', version.id).eq('snapshot_sha256', null).select('id');
+      const updated = await supabase.from('managed_dataset_versions').update({ snapshot_path: path, snapshot_sha256: sha, snapshot_bytes: bytes.length, snapshot_built_at: new Date().toISOString() }).eq('id', version.id).is('snapshot_sha256', null).select('id');
       if (updated.error) throw updated.error;
       if (!Array.isArray(updated.data) || updated.data.length !== 1) {
         const current = await supabase.from('managed_dataset_versions').select('snapshot_path,snapshot_sha256').eq('id', version.id).single();
@@ -158,10 +155,16 @@ async function processVersion(supabase, item, outputDir, upload, verifyStored) {
   console.log(JSON.stringify({ datasetId: dataset.id, versionId: version.id, count: rows.length, bytes: bytes.length, sha256: sha, parity: 'passed', file: local }));
 }
 
+async function ensureSnapshotBucket(supabase) {
+  const created = await supabase.storage.createBucket(BUCKET, { public: false });
+  if (created.error && !/already exists/i.test(created.error.message || '')) throw created.error;
+}
+
 const modes = ['--dry-run', '--upload', '--verify'].filter(flag => process.argv.includes(flag));
 if (modes.length !== 1) fail('Choose exactly one mode: --dry-run, --upload, or --verify');
 const outputDir = arg('--out', resolve(root, '.snapshot-dry-run'));
 const supabase = await makeClient();
 const versions = await selectVersions(supabase);
 if (!versions.length) fail('No active dataset versions matched the selector');
+if (modes[0] === '--upload') await ensureSnapshotBucket(supabase);
 for (const item of versions) await processVersion(supabase, item, outputDir, modes[0] === '--upload', modes[0] === '--verify');

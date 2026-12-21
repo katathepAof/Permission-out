@@ -986,8 +986,7 @@ async function activeDatasetSnapshot(request, env, versionId, sha8) {
   if (downloaded.error || !downloaded.data) throw new HttpError(503, 'โหลด Snapshot ไม่สำเร็จ กรุณาลองใหม่', 'storage_unavailable', true);
   return new Response(downloaded.data.stream(), { status: 200, headers: {
     ...headers,
-    'Content-Type': 'application/json; charset=utf-8',
-    'Content-Encoding': 'gzip',
+    'Content-Type': 'application/octet-stream',
     'Content-Length': String(version.snapshot_bytes)
   }});
 }
