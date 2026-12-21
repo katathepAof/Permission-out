@@ -9,16 +9,19 @@ const DATA_FEATURE_BATCH_SIZE = 100;
 const DATA_FILE_MAX_BYTES = 100 * 1024 * 1024;
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SHA256_PATTERN = /^[a-f0-9]{64}$/;
+const SHA8_PATTERN = /^[a-f0-9]{8}$/;
+const SNAPSHOT_BUCKET = 'permission-out-snapshots';
 const MODULE_PERMISSIONS = Object.freeze({
   mod1: { label: 'MOD 1', view: true, update: false },
   mod2: { label: 'MOD 2', view: true, update: false }
 });
 
 class HttpError extends Error {
-  constructor(status, message, code = 'request_failed') {
+  constructor(status, message, code = 'request_failed', retryable = false) {
     super(message);
     this.status = status;
     this.code = code;
+    this.retryable = retryable;
   }
 }
 
@@ -925,7 +928,7 @@ async function activeDatasetCatalog(request, env) {
   const versions = activeIds.length
     ? await supabase
       .from('managed_dataset_versions')
-      .select('id,version_no,feature_count,published_at')
+      .select('id,version_no,feature_count,published_at,snapshot_sha256,snapshot_bytes,snapshot_built_at')
       .in('id', activeIds)
     : { data: [], error: null };
   if (versions.error) throw versions.error;
@@ -942,10 +945,51 @@ async function activeDatasetCatalog(request, env) {
         lineCount: version.feature_count || 0,
         featureCount: version.feature_count || 0,
         versionNo: version.version_no || 0,
-        publishedAt: version.published_at || dataset.updated_at
+        publishedAt: version.published_at || dataset.updated_at,
+        snapshotUrl: version.snapshot_sha256 && version.snapshot_bytes && version.snapshot_built_at
+          ? `/api/data/snapshots/${version.id}/${version.snapshot_sha256.slice(0, 8)}.json.gz` : null,
+        snapshotSha256: version.snapshot_sha256 || null,
+        snapshotBytes: version.snapshot_bytes == null ? null : Number(version.snapshot_bytes),
+        snapshotBuiltAt: version.snapshot_built_at || null
       };
     })
   });
+}
+
+async function activeDatasetSnapshot(request, env, versionId, sha8) {
+  const { supabase, access } = await requireModuleAccess(request, env, 'mod1', 'view');
+  if (!UUID_PATTERN.test(versionId) || !SHA8_PATTERN.test(sha8)) {
+    throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  }
+  const versionResult = await supabase.from('managed_dataset_versions')
+    .select('id,dataset_id,status,snapshot_path,snapshot_sha256,snapshot_bytes,snapshot_built_at')
+    .eq('id', versionId).maybeSingle();
+  if (versionResult.error) throw versionResult.error;
+  const version = versionResult.data;
+  if (!version || !version.snapshot_path || !version.snapshot_sha256 || !version.snapshot_bytes || !version.snapshot_built_at) {
+    throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  }
+  const datasetResult = await supabase.from('managed_datasets').select('id,active_version_id').eq('id', version.dataset_id).maybeSingle();
+  if (datasetResult.error) throw datasetResult.error;
+  if (!datasetResult.data || (!isManagementRole(access.role) && datasetResult.data.active_version_id !== version.id)) {
+    throw new HttpError(404, 'ไม่พบเวอร์ชันข้อมูลที่เผยแพร่แล้ว', 'snapshot_missing');
+  }
+  if (!version.snapshot_sha256.startsWith(sha8)) throw new HttpError(404, 'ไม่พบ Snapshot', 'snapshot_missing');
+  const etag = `"${version.snapshot_sha256}"`;
+  const headers = {
+    'ETag': etag,
+    'Cache-Control': 'private, max-age=31536000, immutable',
+    'X-Content-Type-Options': 'nosniff'
+  };
+  if (request.headers.get('If-None-Match') === etag) return new Response(null, { status: 304, headers });
+  const downloaded = await supabase.storage.from(SNAPSHOT_BUCKET).download(version.snapshot_path);
+  if (downloaded.error || !downloaded.data) throw new HttpError(503, 'โหลด Snapshot ไม่สำเร็จ กรุณาลองใหม่', 'storage_unavailable', true);
+  return new Response(downloaded.data.stream(), { status: 200, headers: {
+    ...headers,
+    'Content-Type': 'application/json; charset=utf-8',
+    'Content-Encoding': 'gzip',
+    'Content-Length': String(version.snapshot_bytes)
+  }});
 }
 
 async function activeDatasetFeatures(request, env, datasetId) {
@@ -1524,6 +1568,12 @@ async function managedReferenceFeatures(request, env, url) {
 async function handleDataApi(request, env, url) {
   const assetMatch = url.pathname.match(/^\/api\/data\/assets\/(.+)$/);
   if (assetMatch) return activeMod1Asset(request, env, assetMatch[1]);
+  const snapshotMatch = url.pathname.match(/^\/api\/data\/snapshots\/([^/]+)\/([^/]+)\.json\.gz$/i);
+  if (snapshotMatch && (request.method === 'GET' || request.method === 'HEAD')) {
+    const response = await activeDatasetSnapshot(request, env, snapshotMatch[1], snapshotMatch[2].toLowerCase());
+    return request.method === 'HEAD' && response.status === 200
+      ? new Response(null, { status: 200, headers: response.headers }) : response;
+  }
   if (url.pathname === '/api/data/billing-formula') return activeBillingFormula(request, env, url);
   if (request.method === 'GET' && url.pathname === '/api/data/catalog') return activeDatasetCatalog(request, env);
   if (request.method === 'GET' && url.pathname === '/api/data/reference') return managedReferenceFeatures(request, env, url);
@@ -1596,7 +1646,7 @@ export default {
         const message = migrationMissing
           ? 'ยังไม่ได้ติดตั้ง Dataset Versioning migration ใน Supabase'
           : status === 500 ? 'โหลดข้อมูลกลางไม่สำเร็จ กรุณาลองใหม่' : error.message;
-        return jsonResponse({ error: { code, message } }, status);
+        return jsonResponse({ error: { code, message, ...(error?.retryable ? { retryable: true } : {}) } }, status);
       }
     }
 

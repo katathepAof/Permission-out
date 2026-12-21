@@ -83,6 +83,22 @@ if (protectedAsset.status !== 401 || protectedAssetBody.error?.code !== 'unautho
   throw new Error('Private MOD 1 asset authentication guard failed');
 }
 
+const protectedSnapshot = await worker.fetch(new Request('https://example.com/api/data/snapshots/00000000-0000-1000-8000-000000000001/01234567.json.gz'), {
+  ...env,
+  SUPABASE_SERVICE_ROLE_KEY: 'service-role-test'
+});
+const protectedSnapshotBody = await protectedSnapshot.json();
+if (protectedSnapshot.status !== 401 || protectedSnapshotBody.error?.code !== 'unauthorized') {
+  throw new Error('Snapshot authentication guard failed');
+}
+
+const invalidSnapshotSha = await worker.fetch(new Request('https://example.com/api/data/snapshots/not-a-uuid/not-a-sha.json.gz'), {
+  ...env,
+  SUPABASE_SERVICE_ROLE_KEY: 'service-role-test',
+  SUPABASE_URL: env.SUPABASE_URL
+});
+if (invalidSnapshotSha.status !== 401) throw new Error('Snapshot auth must precede identifier validation');
+
 const protectedFormula = await worker.fetch(new Request('https://example.com/api/data/billing-formula?code=permission_fee'), {
   ...env,
   SUPABASE_SERVICE_ROLE_KEY: 'service-role-test'
