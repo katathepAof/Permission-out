@@ -685,11 +685,65 @@
     return fetch(path, { ...options, headers });
   }
 
+  async function fetchJsonAttempt(path, options = {}) {
+    const attemptController = new AbortController();
+    const timeoutId = setTimeout(() => attemptController.abort(), 30000);
+    const callerSignal = options.signal;
+    const abortFromCaller = () => attemptController.abort(callerSignal.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) abortFromCaller();
+      else callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+    }
+    try {
+      const response = await authenticatedFetch(path, { ...options, signal: attemptController.signal });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        payload = {};
+      }
+      return { response, payload };
+    } catch (error) {
+      if (attemptController.signal.aborted && !callerSignal?.aborted) {
+        const timeoutError = new Error('การเชื่อมต่อใช้เวลานาน กรุณาลองใหม่');
+        timeoutError.name = 'TimeoutError';
+        throw timeoutError;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      callerSignal?.removeEventListener('abort', abortFromCaller);
+    }
+  }
+
   async function authenticatedJson(path, options = {}) {
-    const response = await authenticatedFetch(path, options);
-    const payload = await response.json().catch(() => ({}));
+    const method = String(options.method || 'GET').toUpperCase();
+    const canRetry = method === 'GET' || method === 'HEAD';
+    const request = async requestPath => {
+      try {
+        return await fetchJsonAttempt(requestPath, options);
+      } catch (error) {
+        if (error.name === 'TimeoutError') return { timeoutError: error };
+        throw error;
+      }
+    };
+    let result = await request(path);
+    if (canRetry && (result.timeoutError || result.response.status === 503)) {
+      await sleep(400);
+      result = await request(path);
+      if ((result.timeoutError || result.response.status === 503) && /[?&]limit=\d+/i.test(path)) {
+        const fallbackPath = path.replace(/([?&]limit=)\d+/i, '$1100');
+        result = await request(fallbackPath);
+      }
+    }
+    if (result.timeoutError) throw result.timeoutError;
+    const { response, payload } = result;
     if (!response.ok) {
-      const error = new Error(payload.error?.message || `HTTP ${response.status}`);
+      const message = response.status === 503
+        ? 'เซิร์ฟเวอร์ทำงานหนักชั่วคราว กรุณาลองใหม่'
+        : (payload.error?.message || `HTTP ${response.status}`);
+      const error = new Error(message);
       error.status = response.status;
       error.code = payload.error?.code;
       if (response.status === 401 || ['account_inactive', 'permission_denied'].includes(error.code)) {
@@ -776,7 +830,7 @@
     const lines = [];
     let offset = 0;
     do {
-      const payload = await authenticatedJson(`/api/data/datasets/${encodeURIComponent(item.id)}/features?offset=${offset}&limit=500`, { signal });
+      const payload = await authenticatedJson(`/api/data/datasets/${encodeURIComponent(item.id)}/features?offset=${offset}&limit=200`, { signal });
       if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) throw new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
       lines.push(...(payload.lines || []));
       offset = payload.nextOffset;

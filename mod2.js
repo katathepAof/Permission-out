@@ -668,11 +668,65 @@
     });
   }
 
+  async function fetchJsonAttempt(path, options = {}) {
+    const attemptController = new AbortController();
+    const timeoutId = setTimeout(() => attemptController.abort(), 30000);
+    const callerSignal = options.signal;
+    const abortFromCaller = () => attemptController.abort(callerSignal.reason);
+    if (callerSignal) {
+      if (callerSignal.aborted) abortFromCaller();
+      else callerSignal.addEventListener('abort', abortFromCaller, { once: true });
+    }
+    try {
+      const response = await authenticatedFetch(path, { ...options, signal: attemptController.signal });
+      let payload;
+      try {
+        payload = await response.json();
+      } catch (error) {
+        if (error.name === 'AbortError') throw error;
+        payload = {};
+      }
+      return { response, payload };
+    } catch (error) {
+      if (attemptController.signal.aborted && !callerSignal?.aborted) {
+        const timeoutError = new Error('การเชื่อมต่อใช้เวลานาน กรุณาลองใหม่');
+        timeoutError.name = 'TimeoutError';
+        throw timeoutError;
+      }
+      throw error;
+    } finally {
+      clearTimeout(timeoutId);
+      callerSignal?.removeEventListener('abort', abortFromCaller);
+    }
+  }
+
   async function authenticatedJson(path, options = {}) {
-    const response = await authenticatedFetch(path, options);
-    const payload = await response.json().catch(() => ({}));
+    const method = String(options.method || 'GET').toUpperCase();
+    const canRetry = method === 'GET' || method === 'HEAD';
+    const request = async requestPath => {
+      try {
+        return await fetchJsonAttempt(requestPath, options);
+      } catch (error) {
+        if (error.name === 'TimeoutError') return { timeoutError: error };
+        throw error;
+      }
+    };
+    let result = await request(path);
+    if (canRetry && (result.timeoutError || result.response.status === 503)) {
+      await sleep(400);
+      result = await request(path);
+      if ((result.timeoutError || result.response.status === 503) && /[?&]limit=\d+/i.test(path)) {
+        const fallbackPath = path.replace(/([?&]limit=)\d+/i, '$1100');
+        result = await request(fallbackPath);
+      }
+    }
+    if (result.timeoutError) throw result.timeoutError;
+    const { response, payload } = result;
     if (!response.ok) {
-      const error = new Error(payload.error?.message || `HTTP ${response.status}`);
+      const message = response.status === 503
+        ? 'เซิร์ฟเวอร์ทำงานหนักชั่วคราว กรุณาลองใหม่'
+        : (payload.error?.message || `HTTP ${response.status}`);
+      const error = new Error(message);
       error.status = response.status;
       error.code = payload.error?.code;
       if (response.status === 401 || ['account_inactive', 'permission_denied'].includes(error.code)) clearUiStorage(error.code || `http_${response.status}`);
@@ -1118,7 +1172,7 @@
       let sawNonemptyPage = false;
       let terminal = false;
       do {
-        const payload = await authenticatedJson(`/api/mod2/sites?after=${after}&limit=500`);
+        const payload = await authenticatedJson(`/api/mod2/sites?after=${after}&limit=200`);
         if (requestId !== state.loadRequestId || trusted.accountId !== state.user?.id || trusted.scope !== profileScopeKey(state.profile)) throw new Error('การโหลดข้อมูล Site ถูกแทนที่');
         const { pageSites, nextAfter } = validateSitePage(payload, after, previousId, trusted);
         sites.push(...pageSites);
@@ -1132,7 +1186,7 @@
         setHealth(`รับแล้ว ${sites.length.toLocaleString('th-TH')} ไซต์`);
         terminal = payload.count === 0 && pageSites.length === 0 && nextAfter === null && sawNonemptyPage;
         if (terminal) break;
-        if (page >= 20) throw new Error('ข้อมูลยังตรวจความครบไม่ได้: ถึงขีดจำกัด 20 หน้า');
+        if (page > 60) throw new Error(`ข้อมูลยังตรวจความครบไม่ได้: ตรวจแล้ว ${sites.length.toLocaleString('th-TH')} ไซต์ เกินขีดจำกัด 12,000 ไซต์`);
         if (nextAfter === null) throw new Error('ข้อมูล Site จบหน้าโดยไม่มีหลักฐาน terminal ที่ตรวจสอบได้');
       } while (after > 0);
       if (!terminal) throw new Error('ข้อมูล Site ยังไม่ครบถ้วน');

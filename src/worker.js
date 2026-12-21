@@ -953,7 +953,7 @@ async function activeDatasetFeatures(request, env, datasetId) {
   const id = cleanUserId(datasetId);
   const url = new URL(request.url);
   const offset = Math.max(0, Number.parseInt(url.searchParams.get('offset') || '0', 10) || 0);
-  const limit = Math.max(1, Math.min(500, Number.parseInt(url.searchParams.get('limit') || '500', 10) || 500));
+  const limit = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('limit') || '500', 10) || 500));
   const dataset = await supabase
     .from('managed_datasets')
     .select('id,display_name,active_version_id')
@@ -1019,7 +1019,7 @@ async function activeMod2Sites(request, env) {
   const { supabase, access } = await requireModuleAccess(request, env, 'mod2', 'view');
   const url = new URL(request.url);
   const afterId = Math.max(0, Number.parseInt(url.searchParams.get('after') || '0', 10) || 0);
-  const limit = Math.max(1, Math.min(1000, Number.parseInt(url.searchParams.get('limit') || '500', 10) || 500));
+  const limit = Math.max(1, Math.min(200, Number.parseInt(url.searchParams.get('limit') || '500', 10) || 500));
   const query = cleanText(url.searchParams.get('query'), 'คำค้นหา', 200);
   const result = await supabase.rpc('get_mod2_site_page', {
     p_after_id: afterId,
