@@ -942,6 +942,7 @@ async function activeDatasetCatalog(request, env) {
         name: dataset.display_name,
         canonicalName: dataset.canonical_name,
         managed: true,
+        versionId: version.id || dataset.active_version_id,
         lineCount: version.feature_count || 0,
         featureCount: version.feature_count || 0,
         versionNo: version.version_no || 0,

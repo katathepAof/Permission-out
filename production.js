@@ -826,7 +826,71 @@
     };
   }
 
+  function snapshotToLines(snapshot) {
+    const lines = [];
+    for (const row of snapshot.rows) {
+      const properties = {};
+      for (const pair of row[3]) {
+        if (!Array.isArray(pair) || !Number.isInteger(pair[0]) || pair[0] < 0 || pair[0] >= snapshot.keys.length) {
+          throw new Error('รูปแบบ properties ใน Snapshot ไม่ถูกต้อง');
+        }
+        properties[snapshot.keys[pair[0]]] = pair[1];
+      }
+      const geometryLines = row[4]?.type === 'MultiLineString'
+        ? row[4].coordinates
+        : [row[4]?.coordinates];
+      for (const coordinates of geometryLines) {
+        if (Array.isArray(coordinates) && coordinates.length >= 2) {
+          lines.push({ c: coordinates, n: row[2], p: properties });
+        }
+      }
+    }
+    return { lines };
+  }
+
   async function fetchManagedAnalysis(item, owner = null, signal) {
+    if (item.managed && item.snapshotUrl && item.versionId) {
+      try {
+        const response = await authenticatedFetch(item.snapshotUrl, { signal });
+        if (response.status !== 200 || !response.body || typeof DecompressionStream === 'undefined') {
+          throw new Error(`Snapshot HTTP ${response.status}`);
+        }
+        const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+        const snapshot = JSON.parse(await new Response(stream).text());
+        if (
+          snapshot?.schema !== 1
+          || snapshot.kind !== 'mod1'
+          || snapshot.versionId !== item.versionId
+          || !Number.isInteger(snapshot.count)
+          || snapshot.count < 0
+          || !Array.isArray(snapshot.keys)
+          || snapshot.keys.some(key => typeof key !== 'string')
+          || !Array.isArray(snapshot.rows)
+          || snapshot.rows.length !== snapshot.count
+          || snapshot.rows.some(row => (
+            !Array.isArray(row)
+            || row.length < 5
+            || !Array.isArray(row[3])
+            || row[3].some(pair => !Array.isArray(pair) || pair.length < 2)
+          ))
+        ) throw new Error('รูปแบบ Snapshot ไม่ถูกต้อง');
+        const payload = snapshotToLines(snapshot);
+        if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) {
+          const ownershipError = new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
+          ownershipError.name = 'OwnershipError';
+          throw ownershipError;
+        }
+        return payload;
+      } catch (error) {
+        if (error.name === 'AbortError' || error.name === 'OwnershipError' || signal?.aborted) throw error;
+        if (owner && !trustedOwnerMatches(owner, 'owner changed before catalog mutation')) {
+          const ownershipError = new Error('ข้อมูลชุดวิเคราะห์ถูกแทนที่');
+          ownershipError.name = 'OwnershipError';
+          throw ownershipError;
+        }
+        console.warn('[PermissionOut] Snapshot unavailable; falling back to paged features:', error);
+      }
+    }
     const lines = [];
     let offset = 0;
     do {
