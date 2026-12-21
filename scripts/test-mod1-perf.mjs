@@ -14,7 +14,9 @@ function decode(file) {
   const snapshot = JSON.parse(gunzipSync(readFileSync('D:/WebApp/po-qa-evidence/perf-and-ingest/phase1b-dry-run-pea-r1/' + file)));
   return snapshot.rows.map(row => ({ coords: row[4]?.coordinates || [], ...Object.fromEntries((row[3] || []).map(([i, v]) => [snapshot.keys[i], v])) }));
 }
+const parseStarted = performance.now();
 const datasets = files.map(decode);
+console.log(`parse=${Math.round(performance.now() - parseStarted)}ms`);
 console.log(JSON.stringify({ files: files.length, counts: datasets.map(lines => lines.length), total: datasets.reduce((n, lines) => n + lines.length, 0) }));
 const all = datasets.flat();
 const half = Math.ceil(all.length / 2);

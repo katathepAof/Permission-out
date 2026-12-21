@@ -1946,7 +1946,7 @@ function addLineToIndex(index, line) {
     const cy1 = Math.floor(minY / cellSizeDeg), cy2 = Math.floor(maxY / cellSizeDeg);
     for (let cx = cx1; cx <= cx2; cx++) {
       for (let cy = cy1; cy <= cy2; cy++) {
-        const key = cx + ',' + cy;
+        const key = cx * 1500000 + cy;
         let arr = index.grid.get(key);
         if (!arr) { arr = []; index.grid.set(key, arr); }
         arr.push(seg);
@@ -1988,7 +1988,7 @@ async function buildSegmentIndexCooperative(lines, cellSizeMeters, signal, state
       const cy1 = Math.floor(minY / cellSizeDeg), cy2 = Math.floor(maxY / cellSizeDeg);
       for (let cx = cx1; cx <= cx2; cx++) {
         for (let cy = cy1; cy <= cy2; cy++) {
-          const key = cx + ',' + cy;
+          const key = cx * 1500000 + cy;
           let arr = index.grid.get(key);
           if (!arr) { arr = []; index.grid.set(key, arr); }
           arr.push(seg);
@@ -2052,14 +2052,16 @@ function isWithinThreshold(pt, index, threshold) {
   const Px = pt[0] * mLon, Py = pt[1] * mLat;
   const threshSq = threshold * threshold;
   const cx = Math.floor(pt[0] / cellSizeDeg), cy = Math.floor(pt[1] / cellSizeDeg);
-  const stamp = ++_gridQueryStamp;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
-      const segs = grid.get((cx + dx) + ',' + (cy + dy));
+      const cellMinX = (cx + dx) * cellSizeDeg, cellMaxX = cellMinX + cellSizeDeg;
+      const cellMinY = (cy + dy) * cellSizeDeg, cellMaxY = cellMinY + cellSizeDeg;
+      const cellDx = pt[0] < cellMinX ? cellMinX - pt[0] : (pt[0] > cellMaxX ? pt[0] - cellMaxX : 0);
+      const cellDy = pt[1] < cellMinY ? cellMinY - pt[1] : (pt[1] > cellMaxY ? pt[1] - cellMaxY : 0);
+      if (cellDx * mLon * cellDx * mLon + cellDy * mLat * cellDy * mLat > threshSq) continue;
+      const segs = grid.get((cx + dx) * 1500000 + (cy + dy));
       if (!segs) continue;
       for (const seg of segs) {
-        if (seg._q === stamp) continue; // เช็คไปแล้วใน query นี้ (segment พาดหลายเซลล์)
-        seg._q = stamp;
         const ax = seg.p1[0] * mLon, ay = seg.p1[1] * mLat;
         const ex = seg.p2[0] * mLon - ax, ey = seg.p2[1] * mLat - ay;
         const lenSq = ex * ex + ey * ey;
@@ -2082,7 +2084,7 @@ function nearestSegmentInfo(pt, index, threshold) {
   let best = null, bestD = Infinity;
   for (let dx = -1; dx <= 1; dx++) {
     for (let dy = -1; dy <= 1; dy++) {
-      const segs = grid.get((cx + dx) + ',' + (cy + dy));
+      const segs = grid.get((cx + dx) * 1500000 + (cy + dy));
       if (!segs) continue;
       for (const seg of segs) {
         const d = pointToSegmentMeters(pt, seg.p1, seg.p2);
