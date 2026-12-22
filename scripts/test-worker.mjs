@@ -210,3 +210,254 @@ for (const token of ['owner', 'admin']) {
 const missing = await commentRequest('admin', 'PATCH', '999');
 if (missing.status !== 404) throw new Error('Missing comment did not return 404');
 console.log('MOD2 comment ownership tests passed');
+
+// --- MOD 2 upload resume contract with simulated Supabase/Storage (no network, no credentials) ---
+{
+  const originalUploadFetch = globalThis.fetch;
+  let signedCount = 0;
+  let deleteCount = 0;
+  let signFails = false;
+  let afterStorageRead;
+  let stored = 'missing';
+  const storedBytes = new Uint8Array(2048);
+  const fixtureSha = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', storedBytes)), x => x.toString(16).padStart(2, '0')).join('');
+  let importCount = 0;
+  const mod2Versions = [];
+  const mod2Sites = new Map(); // versionId -> Map<siteCode, site>
+  const uid = '00000000-0000-4000-8000-000000000001';
+  const otherUid = '00000000-0000-4000-8000-000000000002';
+  const datasetId = '00000000-0000-4000-8000-000000000003';
+  const actors = { owner: { id: uid }, other: { id: otherUid } };
+  const eq = (value) => String(value ?? '').replace(/^eq\./, '');
+
+  globalThis.fetch = async (input, init = {}) => {
+    const url = new URL(typeof input === 'string' ? input : input.url);
+    const headers = init.headers ? new Headers(init.headers) : new Headers();
+    const token = headers.get('Authorization')?.replace(/^Bearer\s+/i, '') || '';
+    const accept = headers.get('accept') || '';
+    const actor = actors[token] || actors.owner;
+    const method = init.method ?? 'GET';
+    const body = init.body ? JSON.parse(init.body) : null;
+
+    if (url.pathname === '/auth/v1/user') {
+      return Response.json({ user: { id: actor.id, app_metadata: { permission_out_role: 'user', permission_out_active: true } } });
+    }
+    if (url.pathname === '/rest/v1/profiles') {
+      return Response.json([{ id: actor.id, role: 'user', is_active: true, permissions: { mod2: { view: true, update: true } } }]);
+    }
+    if (url.pathname === '/rest/v1/mod2_site_datasets') {
+      return Response.json([{ id: datasetId, code: 'site-facility-2026', active_version_id: null }]);
+    }
+    if (url.pathname === '/rest/v1/mod2_site_versions') {
+      if (method === 'DELETE') {
+        const before = mod2Versions.length;
+        const wantId = eq(url.searchParams.get('id'));
+        const wantUploadedBy = eq(url.searchParams.get('uploaded_by'));
+        const wantStatus = eq(url.searchParams.get('status'));
+        mod2Versions.splice(0, mod2Versions.length, ...mod2Versions.filter(v => !(v.id === wantId && v.uploaded_by === wantUploadedBy && v.status === wantStatus)));
+        deleteCount += before - mod2Versions.length;
+        return Response.json([]);
+      }
+      if (method === 'POST') {
+        const row = { id: '00000000-0000-4000-8000-' + String(mod2Versions.length + 1).padStart(12, '0'), dataset_id: body.dataset_id,
+          version_no: body.version_no, status: 'staging', raw_path: body.raw_path, raw_sha256: body.raw_sha256,
+          raw_size: body.raw_size, uploaded_by: body.uploaded_by, row_count: 0, new_count: 0, updated_count: 0, removed_count: 0,
+          unchanged_count: 0, error_message: '', created_at: new Date().toISOString() };
+        mod2Versions.push(row);
+        return Response.json(accept.includes('object+json') ? row : [row], { status: 201 });
+      }
+      const wantSha = eq(url.searchParams.get('raw_sha256')) || null;
+      const wantDataset = eq(url.searchParams.get('dataset_id'));
+      const wantId = eq(url.searchParams.get('id'));
+      const matching = mod2Versions.filter(v => (!wantDataset || v.dataset_id === wantDataset) &&
+        (!wantSha || v.raw_sha256 === wantSha) && (!wantId || v.id === wantId));
+      if (url.searchParams.get('limit') === '1') matching.sort((a, b) => b.version_no - a.version_no).splice(1);
+      return Response.json(matching);
+    }
+    if (url.pathname === '/rest/v1/mod2_site_audit') return Response.json({}, { status: 201 });
+    if (method === 'GET' && url.pathname.startsWith('/storage/v1/object/permission-out-mod2-data/')) {
+      afterStorageRead?.();
+      if (stored === 'missing') return Response.json({ statusCode: '404', error: 'not_found', message: 'Object not found' }, { status: 400 });
+      if (stored === 'named-missing') return Response.json({ code: 'NoSuchKey', message: 'The specified key does not exist.' }, { status: 404 });
+      if (stored === 'uncertain') return Response.json({ message: 'Invalid request' }, { status: 400 });
+      if (stored === 'bucket-missing') return Response.json({ statusCode: '404', message: 'Bucket not found' }, { status: 400 });
+      if (stored === 'offline') throw new TypeError('fixture storage unavailable');
+      if (stored === 'wrong-size') return new Response(storedBytes.subarray(1));
+      return new Response(stored === 'wrong-digest' ? new Uint8Array(2048).fill(1) : storedBytes);
+    }
+    if (url.pathname.startsWith('/storage/v1/object/upload/sign/')) {
+      if (headers.has('x-upsert')) throw new Error('must not request upsert');
+      if (signFails) return Response.json({ error: { message: 'storage failure' } }, { status: 500 });
+      const path = url.pathname.replace(/^\/storage\/v1\/object\/upload\/sign\//, '');
+      signedCount += 1;
+      return Response.json({ url: `/object/upload/sign/permission-out-mod2-data/${path}?token=fake-token-${signedCount}`, path, error: null });
+    }
+    if (url.pathname === '/rest/v1/rpc/import_mod2_total_sites') {
+      const sites = body.p_sites || [];
+      let set = mod2Sites.get(body.p_version_id);
+      if (!set) { set = new Map(); mod2Sites.set(body.p_version_id, set); }
+      for (const site of sites) set.set(site.site_code, site);
+      importCount += sites.length;
+      return Response.json(sites.length);
+    }
+    if (url.pathname === '/rest/v1/rpc/finalize_mod2_site_version') {
+      const version = mod2Versions.find(v => v.id === body.p_version_id);
+      const set = mod2Sites.get(body.p_version_id);
+      version.status = 'ready';
+      version.row_count = set ? set.size : 0;
+      version.new_count = set ? set.size : 0;
+      return Response.json(version);
+    }
+    if (url.pathname === '/rest/v1/rpc/publish_mod2_site_version') {
+      const version = mod2Versions.find(v => v.id === body.p_version_id);
+      version.status = 'active';
+      version.published_at = new Date().toISOString();
+      return Response.json(version);
+    }
+    throw new Error('Unexpected upload stub request: ' + method + ' ' + url.pathname);
+  };
+
+  try {
+    const uploadEnv = { ...env, SUPABASE_URL: 'https://fixture-upload.invalid', SUPABASE_PUBLISHABLE_KEY: 'anon-test', SUPABASE_SERVICE_ROLE_KEY: 'service-role-test' };
+    const baseBody = (fileName = 'fixture.xlsx', size = 2048, sha256 = 'b'.repeat(64)) => JSON.stringify({ fileName, size, sha256 });
+    const upload = (fileName = 'fixture.xlsx', size = 2048, sha256 = 'b'.repeat(64), token = 'owner') => worker.fetch(
+      new Request('https://app-fixture.invalid/api/admin/mod2/uploads', {
+        method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: baseBody(fileName, size, sha256)
+      }), uploadEnv);
+    const mod2Request = (path, body, token = 'owner') => worker.fetch(new Request('https://app-fixture.invalid' + path, {
+      method: 'POST', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: body == null ? undefined : JSON.stringify(body)
+    }), uploadEnv);
+
+    // 1. Fresh upload creates one Staging version and issues one signed URL.
+    let res = await upload(); let body = await res.json();
+    if (res.status !== 201 || !body.version?.id || body.version.status !== 'staging' || !body.upload?.token) {
+      throw new Error('fresh upload failed: ' + res.status + ' ' + JSON.stringify(body));
+    }
+    const firstVersionId = body.version.id;
+    if (mod2Versions.length !== 1 || signedCount !== 1) throw new Error('fresh upload must create one version and one signed URL');
+
+    // 2. Same owner + same dataset + same hash + same size + Staging → resume: 201, same version, no new row, no deletion, fresh signed URL.
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'owner'); body = await res.json();
+    if (res.status !== 201) throw new Error('resume must be 201, got ' + res.status);
+    if (body.version.id !== firstVersionId) throw new Error('resume must return the same version id');
+    if (body.version.status !== 'staging') throw new Error('resumed version must remain Staging');
+    if (mod2Versions.length !== 1) throw new Error('resume must not create a new version');
+    if (deleteCount !== 0) throw new Error('resume must not delete the staging row');
+    if (signedCount !== 2) throw new Error('resume must issue a fresh signed URL for the same path');
+
+    // 3. Different owner, identical file → still rejected (no privilege bypass on resume).
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'other');
+    if (res.status !== 409) throw new Error('different owner duplicate must be 409, got ' + res.status);
+
+    // 4. Same hash but different size → rejected (hash alone is not enough evidence).
+    res = await upload('fixture.xlsx', 9999, 'b'.repeat(64), 'owner');
+    if (res.status !== 409) throw new Error('size mismatch duplicate must be 409');
+
+    // 5. Storage failure on resume keeps the Staging row retryable; recovery succeeds afterward.
+    signFails = true;
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'owner');
+    if (res.status !== 500) throw new Error('storage failure on resume must surface as 500, got ' + res.status);
+    if (mod2Versions.length !== 1 || mod2Versions[0].status !== 'staging') throw new Error('failed resume must keep the Staging row');
+    signFails = false;
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'owner'); body = await res.json();
+    if (res.status !== 201 || body.version.id !== firstVersionId) throw new Error('resume after storage recovery must succeed');
+    if (mod2Versions.length !== 1 || deleteCount !== 0) throw new Error('recovered resume must not add or delete rows');
+
+    // 6. Ready version of the same file stays blocked; publishing stays explicit (never automatic on resume).
+    res = await mod2Request('/api/admin/mod2/versions/' + encodeURIComponent(firstVersionId) + '/complete', { p_version_id: firstVersionId, p_actor_id: uid });
+    if (res.status !== 200) throw new Error('complete failed: ' + res.status);
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'owner');
+    if (res.status !== 409) throw new Error('ready duplicate must be 409');
+    res = await mod2Request('/api/admin/mod2/versions/' + encodeURIComponent(firstVersionId) + '/publish', { p_version_id: firstVersionId, p_actor_id: uid });
+    if (res.status !== 200) throw new Error('publish failed: ' + res.status);
+    res = await upload('fixture.xlsx', 2048, 'b'.repeat(64), 'owner');
+    if (res.status !== 409) throw new Error('published duplicate must be 409');
+
+    // 7. Batch re-import on the resumed version must not add rows (same version, upsert by site code).
+    const sha2 = 'c'.repeat(64);
+    res = await upload('batch.xlsx', 4096, sha2, 'owner'); body = await res.json();
+    const batchVersionId = body.version.id;
+    const batch = [{ site_code: 'S-1', site_name: 'One' }, { site_code: 'S-2', site_name: 'Two' }];
+    if (!process.env.MOD2_REGRESSION || process.env.MOD2_REGRESSION === 'batch') {
+      for (const [actor, status, expected] of [['other', 'staging', 403], ['owner', 'ready', 409]]) {
+        const row = mod2Versions.find(v => v.id === batchVersionId);
+        row.status = status;
+        const before = importCount;
+        const denied = await mod2Request(`/api/admin/mod2/versions/${batchVersionId}/sites`, { sites: batch }, actor);
+        row.status = 'staging';
+        if (denied.status !== expected || importCount !== before) throw new Error(`batch guard: ${actor}/${status} expected ${expected} and no RPC, got ${denied.status}`);
+      }
+      console.log('MOD2 batch guard: denied synthetic non-owner and non-staging before RPC');
+    }
+    res = await mod2Request('/api/admin/mod2/versions/' + encodeURIComponent(batchVersionId) + '/sites', { sites: batch });
+    const importBody = await res.json();
+    if (res.status !== 200 || importBody.imported !== 2) throw new Error('first batch import failed: ' + res.status + ' ' + JSON.stringify(importBody));
+    res = await mod2Request('/api/admin/mod2/versions/' + encodeURIComponent(batchVersionId) + '/sites', { sites: batch });
+    if (res.status !== 200 || (await res.json()).imported !== 2) throw new Error('repeated batch import failed');
+    if (mod2Sites.get(batchVersionId)?.size !== 2) throw new Error('repeated batch must not duplicate rows');
+    importCount = 0;
+
+    res = await upload('recovery.xlsx', storedBytes.length, fixtureSha); body = await res.json();
+    if (res.status !== 201 || !body.upload?.token) throw new Error('recovery fixture init failed');
+    const recoveryId = body.version.id;
+    if (!process.env.MOD2_REGRESSION || process.env.MOD2_REGRESSION === 'recheck') {
+      const row = mod2Versions.find(v => v.id === recoveryId);
+      for (const [state, key, value] of [['match', 'status', 'ready'], ['missing', 'uploaded_by', otherUid], ['missing', 'raw_path', 'changed']]) {
+        const before = signedCount;
+        const original = row[key];
+        stored = state;
+        afterStorageRead = () => { row[key] = value; };
+        res = await upload('recovery.xlsx', storedBytes.length, fixtureSha); body = await res.json();
+        afterStorageRead = undefined;
+        row[key] = original;
+        if (res.status !== 409 || signedCount !== before || body.alreadyUploaded || body.upload) throw new Error(`resume recheck: changed ${key} expected 409 without signing, got ${res.status}`);
+      }
+      console.log('MOD2 resume recheck: changed status, owner and path denied after Storage read');
+    }
+    stored = 'named-missing';
+    res = await upload('recovery.xlsx', storedBytes.length, fixtureSha); body = await res.json();
+    if (res.status !== 201 || body.version.id !== recoveryId || !body.upload?.token || body.alreadyUploaded === true) {
+      throw new Error('confirmed missing object must resume with a signed URL');
+    }
+    const beforeRecovery = signedCount;
+    stored = 'match';
+    res = await upload('recovery.xlsx', storedBytes.length, fixtureSha); body = await res.json();
+    if (res.status !== 201 || body.version?.id !== recoveryId || body.version?.status !== 'staging' || body.alreadyUploaded !== true || body.upload) {
+      throw new Error('committed object must resume same staging without a signed URL: ' + JSON.stringify(body));
+    }
+    for (const [state, expected] of [['wrong-size', 409], ['wrong-digest', 409], ['uncertain', 503], ['bucket-missing', 503], ['offline', 503]]) {
+      stored = state;
+      res = await upload('recovery.xlsx', storedBytes.length, fixtureSha); body = await res.json();
+      if (res.status !== expected || body.alreadyUploaded || body.upload) throw new Error(`must fail closed for ${state}: ${res.status}`);
+    }
+    if (signedCount !== beforeRecovery || mod2Versions.find(v => v.id === recoveryId)?.status !== 'staging' || deleteCount !== 0) {
+      throw new Error('verification must not sign, delete, or change staging');
+    }
+    console.log('MOD2 stored object recovery passed: matched, missing (legacy and named), size/digest mismatch, ambiguous HTTP 400, missing bucket, network failure');
+
+    if (!process.env.MOD2_REGRESSION || process.env.MOD2_REGRESSION === 'setup') {
+      const sha = 'e'.repeat(64);
+      signFails = true;
+      res = await upload('setup.xlsx', 2048, sha);
+      const preserved = mod2Versions.find(v => v.raw_sha256 === sha);
+      if (res.status !== 500 || !preserved || deleteCount !== 0) throw new Error('fresh setup failure must preserve staging without DELETE');
+      signFails = false;
+      stored = 'missing';
+      res = await upload('setup.xlsx', 2048, sha); body = await res.json();
+      if (res.status !== 201 || body.version.id !== preserved.id) throw new Error('setup recovery must reuse the preserved version');
+      console.log('MOD2 setup failure: no DELETE, same owner reuses preserved staging');
+    }
+
+    // 8. Request validation still guards the entry point.
+    res = await upload('fixture.txt', 2048, 'd'.repeat(64), 'owner');
+    if (res.status !== 400) throw new Error('wrong extension must be 400');
+    res = await upload('fixture.xlsx', 2048, 'not-a-hash', 'owner');
+    if (res.status !== 400) throw new Error('invalid sha256 must be 400');
+
+    console.log('MOD2 upload resume contract passed: fresh=201, same-owner-staging resume=201 same version no new row/no deletion, other-owner=409, size-mismatch=409, ready/published=409, failed resume keeps row retryable, batch re-import idempotent, validation kept');
+  } finally {
+    globalThis.fetch = originalUploadFetch;
+    signedCount = 0; deleteCount = 0; signFails = false;
+  }
+}
+console.log('Worker runtime tests passed');

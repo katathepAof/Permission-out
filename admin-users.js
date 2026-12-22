@@ -304,7 +304,7 @@
     }
     const data = el('article', 'admin-system-card is-wide');
     data.append(el('h3', '', 'ข้อมูลกลาง PEA / UFM'), el('p', '', 'อัปโหลดเข้า Staging ตรวจความเปลี่ยนแปลง เผยแพร่ และย้อนกลับเวอร์ชัน'));
-    if (context().canAccessModule?.('mod1', 'update')) {
+    if (context().canAccessModule?.('mod1', 'update') || context().canAccessModule?.('mod2', 'update')) {
       const button = el('button', 'admin-console-action', 'เปิดเครื่องมือจัดการข้อมูล');
       button.type = 'button';
       button.addEventListener('click', () => window.permissionOutOpenAdminData ? window.permissionOutOpenAdminData() : (location.href = '/'));

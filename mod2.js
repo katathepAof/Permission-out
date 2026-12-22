@@ -420,9 +420,13 @@
       const permission = source[module.key] || {};
       return [module.key, {
         view: hasFullAccess || permission.view !== false,
-        update: hasFullAccess || permission.update === true
+        update: hasFullAccess || (permission.view !== false && permission.update === true)
       }];
     }));
+  }
+
+  function canAccessModule(moduleKey, action = 'view') {
+    return modulePermissions()[moduleKey]?.[action] === true;
   }
 
   function canUpdateMod2() {
@@ -475,6 +479,7 @@
 
   function openModal(title, subtitle, content, closeable = true) {
     markModalClean();
+    elements.modalBackdrop.removeAttribute('data-return-focus');
     elements.modalTitle.textContent = title;
     elements.modalSubtitle.textContent = subtitle || '';
     elements.modalBody.replaceChildren(content);
@@ -497,10 +502,16 @@
   function closeModal(force = false) {
     if (!force && elements.modalClose.hidden) return;
     if (!force && modalDirty && !window.confirm('ยังไม่ได้บันทึก หากออกตอนนี้ การแก้ไขจะหาย')) return;
+    const returnFocusId = elements.modalBackdrop.getAttribute('data-return-focus');
     markModalClean();
     elements.modalBackdrop.hidden = true;
     elements.modalBody.replaceChildren();
     if (modalOwner?.token) window.dispatchEvent(new CustomEvent('permissionout:admin-modal-released', { detail: { owner: Object.freeze({ token: modalOwner.token }) } }));
+    if (returnFocusId) {
+      const target = document.getElementById(returnFocusId);
+      if (target && target.isConnected && !target.hidden) target.focus();
+      elements.modalBackdrop.removeAttribute('data-return-focus');
+    }
     modalOwner = null;
   }
 
@@ -628,6 +639,17 @@
     mod1.style.textDecoration = 'none';
     const actions = document.createElement('div');
     actions.className = 'account-actions';
+    if (!isAdmin() && canAccessModule('mod2', 'update')) {
+      const manageData = document.createElement('button');
+      manageData.className = 'modal-primary';
+      manageData.type = 'button';
+      manageData.textContent = 'จัดการข้อมูล MOD 2';
+      manageData.addEventListener('click', () => {
+        window.permissionOutOpenAdminData?.();
+        elements.modalBackdrop?.setAttribute('data-return-focus', 'accountBtn');
+      });
+      actions.appendChild(manageData);
+    }
     if (isAdmin()) {
       const permissions = document.createElement('button');
       permissions.className = 'modal-primary';
@@ -3049,6 +3071,7 @@
     client,
     getCurrentUser: () => state.user,
     getCurrentProfile: () => state.profile,
+    canAccessModule,
     openModal,
     closeModal,
     getModalOwner: () => modalOwner?.token ? Object.freeze({ token: modalOwner.token }) : null,

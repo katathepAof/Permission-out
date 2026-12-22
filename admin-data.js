@@ -18,6 +18,11 @@
     return window.permissionOutAdminContext;
   }
 
+  function canUpdateSource(source) {
+    const moduleKey = source === 'mod2' ? 'mod2' : 'mod1';
+    return context()?.canAccessModule?.(moduleKey, 'update') === true;
+  }
+
   function el(tag, className = '', text = '') {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -199,6 +204,10 @@
   }
 
   async function publishVersion(version, dataset, action) {
+    if (!canUpdateSource(dataset.source)) {
+      context()?.toast('บัญชีนี้ไม่มีสิทธิ์เผยแพร่ชุดข้อมูลนี้', 'error');
+      return;
+    }
     const versionKey = `${dataset.source}:${version.id}`;
     if (publishInFlight.has(versionKey)) return;
     publishInFlight.add(versionKey);
@@ -298,11 +307,11 @@
       root.appendChild(empty);
       return;
     }
-    const visible = state.datasets.filter(dataset => {
+    const visible = state.datasets.filter(dataset => canUpdateSource(dataset.source) && (() => {
       const text = `${dataset.displayName || ''} ${sourceLabel(dataset.source)}`.toLocaleLowerCase('th');
       return text.includes(state.query.toLocaleLowerCase('th'))
         && (state.filter === 'all' || (state.filter === 'ready' && dataset.versions.some(version => version.status === 'ready')));
-    });
+    })());
     for (const dataset of visible) {
       const card = el('section', 'admin-dataset-card');
       const head = el('header', 'admin-dataset-head');
@@ -342,8 +351,8 @@
     const root = document.getElementById('adminDataList');
     if (root) root.innerHTML = '<div class="admin-data-loading">กำลังโหลดประวัติข้อมูล…</div>';
     const [managedResult, mod2Result] = await Promise.allSettled([
-      api('/api/admin/data/datasets', { errorKind: 'load' }),
-      api('/api/admin/mod2/datasets', { errorKind: 'load' })
+      canUpdateSource('pea') ? api('/api/admin/data/datasets', { errorKind: 'load' }) : Promise.resolve({ datasets: [] }),
+      canUpdateSource('mod2') ? api('/api/admin/mod2/datasets', { errorKind: 'load' }) : Promise.resolve({ datasets: [] })
     ]);
     state.loadErrors = {};
     if (managedResult.status === 'rejected') {
@@ -437,20 +446,38 @@
       return values;
     });
     if (rows.length < 2) throw new Error('Sheet Total Site ไม่มีข้อมูล');
-    const headers = rows[0].slice(0, 70).map(value => String(value || '').trim());
-    if (headers[0] !== 'Site Code' || headers.length !== 70 || headers.some(header => !header)) {
-      throw new Error('หัวคอลัมน์ Total Site ไม่ตรงกับ Template 70 คอลัมน์');
+    const sourceHeaders = rows[0].map(value => String(value ?? '').trim());
+    const firstBlank = sourceHeaders.findIndex(header => !header);
+    if (firstBlank >= 0 && sourceHeaders.slice(firstBlank + 1).some(Boolean)) {
+      throw new Error(`หัวคอลัมน์ Total Site ว่างที่คอลัมน์ ${firstBlank + 1} ก่อนหัวถัดไป`);
+    }
+    const headers = sourceHeaders.slice(0, 70);
+    if (sourceHeaders.length > 70 && sourceHeaders.slice(70).some(Boolean)) {
+      throw new Error(`หัวคอลัมน์ Total Site เกิน 70 คอลัมน์ (พบคอลัมน์ ${sourceHeaders.findIndex((_, index) => index >= 70 && sourceHeaders[index]) + 1})`);
+    }
+    if (headers.length !== 70 || headers.some(header => !header)) {
+      throw new Error(`หัวคอลัมน์ Total Site ต้องมี 70 คอลัมน์ที่ไม่ว่าง (พบ ${headers.filter(Boolean).length})`);
+    }
+    const duplicateHeader = headers.find((header, index) => headers.indexOf(header) !== index);
+    if (duplicateHeader) {
+      throw new Error(`หัวคอลัมน์ Total Site ซ้ำ: ${duplicateHeader}`);
+    }
+    if (headers[0] !== 'Site Code') {
+      throw new Error(`หัวคอลัมน์ Total Site คอลัมน์ A ต้องเป็น Site Code (พบ ${headers[0] || 'ว่าง'})`);
     }
     const seen = new Set();
     let withoutCoordinates = 0;
     const sites = rows.slice(1).filter(row => row.some(value => String(value ?? '').trim())).map((row, index) => {
+      if (row.slice(headers.length).some(value => String(value ?? '').trim())) {
+        throw new Error(`แถวข้อมูล ${index + 1}: มีข้อมูลนอก 70 คอลัมน์ของ Total Site`);
+      }
       const rawData = Object.fromEntries(headers.map((header, column) => [header, row[column] ?? null]));
       const siteCode = String(row[0] || '').trim();
       if (!siteCode) throw new Error(`แถว ${index + 2}: Site Code ว่าง`);
       if (seen.has(siteCode)) throw new Error(`แถว ${index + 2}: Site Code ${siteCode} ซ้ำ`);
       seen.add(siteCode);
-      const latitude = Number(row[11]);
-      const longitude = Number(row[12]);
+      const latitude = typeof row[11] === 'string' && row[11].trim() ? Number(row[11]) : NaN;
+      const longitude = typeof row[12] === 'string' && row[12].trim() ? Number(row[12]) : NaN;
       const validCoordinates = Number.isFinite(latitude) && latitude >= -90 && latitude <= 90
         && Number.isFinite(longitude) && longitude >= -180 && longitude <= 180;
       if (!validCoordinates) withoutCoordinates += 1;
@@ -474,20 +501,22 @@
 
   async function uploadMod2Workbook(file, progress) {
     if (!/\.xlsx$/i.test(file.name)) throw new Error('Site Facility รองรับเฉพาะไฟล์ .xlsx');
-    progress.update('กำลังอ่าน Sheet Total Site…', 8);
-    const parsed = await parseTotalSiteWorkbook(file);
-    const hash = await sha256(file);
-    progress.update(`ตรวจผ่าน ${formatNumber(parsed.sites.length)} sites · ไม่มีพิกัด ${formatNumber(parsed.withoutCoordinates)}`, 20);
-    const created = await api('/api/admin/mod2/uploads', { method: 'POST', body: JSON.stringify({
-      fileName: file.name, size: file.size, sha256: hash
-    }) });
-    const versionId = created.version.id;
     try {
-      const uploaded = await context().client.storage.from(created.upload.bucket)
-        .uploadToSignedUrl(created.upload.path, created.upload.token, file, {
-          contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        });
-      if (uploaded.error) throw uploaded.error;
+      progress.update('กำลังอ่าน Sheet Total Site…', 8);
+      const parsed = await parseTotalSiteWorkbook(file);
+      const hash = await sha256(file);
+      progress.update(`ตรวจผ่าน ${formatNumber(parsed.sites.length)} sites · ไม่มีพิกัด ${formatNumber(parsed.withoutCoordinates)}`, 20);
+      const created = await api('/api/admin/mod2/uploads', { method: 'POST', body: JSON.stringify({
+        fileName: file.name, size: file.size, sha256: hash
+      }) });
+      const versionId = created.version.id;
+      if (created.alreadyUploaded !== true) {
+        const uploaded = await context().client.storage.from(created.upload.bucket)
+          .uploadToSignedUrl(created.upload.path, created.upload.token, file, {
+            contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', upsert: false
+          });
+        if (uploaded.error) throw uploaded.error;
+      }
       for (let offset = 0; offset < parsed.sites.length; offset += FEATURE_BATCH_SIZE) {
         const batch = parsed.sites.slice(offset, offset + FEATURE_BATCH_SIZE);
         await api(`/api/admin/mod2/versions/${encodeURIComponent(versionId)}/sites`, {
@@ -568,6 +597,10 @@
     if (state.busy) return;
     const input = document.getElementById('adminDataFiles');
     const source = document.getElementById('adminDataSource')?.value || '';
+    if (!canUpdateSource(source)) {
+      context()?.toast('บัญชีนี้ไม่มีสิทธิ์อัปเดตชุดข้อมูลนี้', 'error');
+      return;
+    }
     const files = Array.from(input?.files || []);
     if (!files.length) {
       context().toast('กรุณาเลือกไฟล์ KML/KMZ อย่างน้อย 1 ไฟล์', 'error');
@@ -646,6 +679,7 @@
     const source = document.createElement('input'); source.type = 'hidden'; source.id = 'adminDataSource';
     root.appendChild(source);
     for (const [key, meta] of Object.entries(SOURCE_META)) {
+      if (!canUpdateSource(key)) continue;
       const button = el('button', 'admin-data-source', `${meta.label} · ${meta.accept.toUpperCase().replaceAll(',', ' / ')}`);
       button.type = 'button'; button.dataset.source = key;
       button.append(el('small', '', meta.hint));
@@ -692,7 +726,7 @@
 
   async function openAdminData() {
     const auth = context();
-    if (!auth?.client || !auth.canAccessModule?.('mod1', 'update')) {
+    if (!auth?.client || (!canUpdateSource('pea') && !canUpdateSource('mod2'))) {
       auth?.toast('บัญชีนี้ไม่มีสิทธิ์อัปเดตข้อมูล MOD 1', 'error');
       return;
     }

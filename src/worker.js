@@ -1474,6 +1474,41 @@ async function listMod2Datasets(request, env) {
   })) });
 }
 
+async function verifyStagedMod2Object(storage, path, size, sha256) {
+  const mismatch = () => new HttpError(409, 'ไฟล์ที่จัดเก็บไว้ไม่ตรงกับไฟล์ที่เลือก', 'stored_file_mismatch');
+  try {
+    const { data, error } = await storage.download(path, {}, { cache: 'no-store' }).asStream();
+    if (error) {
+      // Legacy Storage may wrap object-not-found in HTTP 400; the SDK exposes the payload code and message.
+      const missing = (error.status === 404 && error.statusCode === 'NoSuchKey') ||
+        ([400, 404].includes(error.status) && error.statusCode === '404' && error.message === 'Object not found');
+      if (missing) return false;
+      throw error;
+    }
+    // Workers support streaming SHA-256; the Web Crypto fallback serves Node/local runtimes.
+    const digestStream = typeof crypto.DigestStream === 'function' ? new crypto.DigestStream('SHA-256') : null;
+    const buffer = digestStream ? null : new Uint8Array(size);
+    let length = 0;
+    const limit = new TransformStream({ transform(chunk, controller) {
+      length += chunk.byteLength;
+      if (length > size) throw mismatch();
+      controller.enqueue(chunk);
+    } });
+    let offset = 0;
+    const destination = digestStream || new WritableStream({
+      write(chunk) { buffer.set(chunk, offset); offset += chunk.byteLength; }
+    });
+    const [, streamedDigest] = await Promise.all([data.pipeThrough(limit).pipeTo(destination), digestStream?.digest]);
+    if (length !== size) throw mismatch();
+    const digest = streamedDigest ?? await crypto.subtle.digest('SHA-256', buffer);
+    if (Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('') !== sha256) throw mismatch();
+    return true;
+  } catch (error) {
+    if (error instanceof HttpError) throw error;
+    throw new HttpError(503, 'ตรวจสอบไฟล์ที่จัดเก็บไว้ไม่ได้ กรุณาลองใหม่', 'storage_unavailable');
+  }
+}
+
 async function createMod2Upload(request, env) {
   const { supabase, user } = await requireModuleAccess(request, env, 'mod2', 'update');
   const payload = await requestJson(request, 30_000);
@@ -1491,10 +1526,52 @@ async function createMod2Upload(request, env) {
     if (datasetResult.error) throw datasetResult.error;
   }
   const dataset = datasetResult.data;
-  const duplicate = await supabase.from('mod2_site_versions').select('id,version_no,status')
+  const duplicate = await supabase.from('mod2_site_versions')
+    .select('id,version_no,status,raw_path,raw_sha256,raw_size,uploaded_by')
     .eq('dataset_id', dataset.id).eq('raw_sha256', rawSha256).maybeSingle();
   if (duplicate.error) throw duplicate.error;
-  if (duplicate.data) throw new HttpError(409, `ไฟล์นี้ตรงกับเวอร์ชัน ${duplicate.data.version_no}`, 'duplicate_file');
+  if (duplicate.data) {
+    const sameOwner = duplicate.data.uploaded_by === user.id;
+    const sameSize = Number(duplicate.data.raw_size || 0) === rawSize;
+    const resumable = sameOwner && sameSize && duplicate.data.status === 'staging' &&
+      duplicate.data.id !== dataset.active_version_id;
+    if (!resumable) {
+      throw new HttpError(409, `ไฟล์นี้ตรงกับเวอร์ชัน ${duplicate.data.version_no}`, 'duplicate_file');
+    }
+    const bucket = 'permission-out-mod2-data';
+    const storage = supabase.storage.from(bucket);
+    const path = duplicate.data.raw_path;
+    const alreadyUploaded = await verifyStagedMod2Object(storage, path, rawSize, rawSha256);
+    const readCurrentStaging = async () => {
+      const [version, currentDataset] = await Promise.all([
+        supabase.from('mod2_site_versions').select('id,version_no,status,raw_path,raw_sha256,raw_size,uploaded_by')
+          .eq('id', duplicate.data.id).eq('dataset_id', dataset.id).maybeSingle(),
+        supabase.from('mod2_site_datasets').select('active_version_id').eq('id', dataset.id).maybeSingle()
+      ]);
+      if (version.error || currentDataset.error) throw version.error || currentDataset.error;
+      const current = version.data;
+      if (!current || !currentDataset.data || currentDataset.data.active_version_id === current.id ||
+          current.uploaded_by !== user.id || current.status !== 'staging' || current.raw_path !== path ||
+          current.raw_sha256 !== rawSha256 || Number(current.raw_size) !== rawSize ||
+          current.version_no !== duplicate.data.version_no) {
+        throw new HttpError(409, 'เวอร์ชันที่กำลังนำเข้ามีการเปลี่ยนแปลง กรุณาลองใหม่', 'staging_changed');
+      }
+      return current;
+    };
+    await readCurrentStaging();
+    let transfer = { alreadyUploaded: true };
+    if (!alreadyUploaded) {
+      const signed = await storage.createSignedUploadUrl(path, { upsert: false });
+      if (signed.error || !signed.data?.token) throw signed.error || new Error('สร้าง URL อัปโหลดไม่สำเร็จ');
+      transfer = { upload: { bucket, path: signed.data.path || path, token: signed.data.token } };
+    }
+    const audit = await supabase.from('mod2_site_audit').insert({
+      dataset_id: dataset.id, version_id: duplicate.data.id, action: 'upload', actor_id: user.id,
+      detail: { file_name: fileName, raw_size: rawSize, raw_sha256: rawSha256 }
+    });
+    if (audit.error) throw audit.error;
+    return jsonResponse({ version: publicMod2Version(await readCurrentStaging()), ...transfer }, 201);
+  }
   const latest = await supabase.from('mod2_site_versions').select('version_no')
     .eq('dataset_id', dataset.id).order('version_no', { ascending: false }).limit(1).maybeSingle();
   if (latest.error) throw latest.error;
@@ -1504,24 +1581,33 @@ async function createMod2Upload(request, env) {
     version_no: versionNo, raw_path: rawPath, raw_sha256: rawSha256,
     raw_size: rawSize, uploaded_by: user.id }).select('*').single();
   if (created.error) throw created.error;
-  const signed = await supabase.storage.from('permission-out-mod2-data').createSignedUploadUrl(rawPath);
+  // Setup failure leaves staging intact; a concurrent retry may already be using it.
+  const bucket = 'permission-out-mod2-data';
+  const signed = await supabase.storage.from(bucket).createSignedUploadUrl(rawPath, { upsert: false });
   if (signed.error || !signed.data?.token) throw signed.error || new Error('สร้าง URL อัปโหลดไม่สำเร็จ');
-  await supabase.from('mod2_site_audit').insert({ dataset_id: dataset.id,
+  const audit = await supabase.from('mod2_site_audit').insert({ dataset_id: dataset.id,
     version_id: created.data.id, action: 'upload', actor_id: user.id,
     detail: { file_name: fileName, raw_size: rawSize, raw_sha256: rawSha256 } });
+  if (audit.error) throw audit.error;
   return jsonResponse({ version: publicMod2Version(created.data), upload: {
-    bucket: 'permission-out-mod2-data', path: signed.data.path || rawPath, token: signed.data.token
+    bucket, path: signed.data.path || rawPath, token: signed.data.token
   } }, 201);
 }
 
 async function importMod2TotalSiteBatch(request, env, versionId) {
-  const { supabase } = await requireModuleAccess(request, env, 'mod2', 'update');
+  const { supabase, user } = await requireModuleAccess(request, env, 'mod2', 'update');
   const payload = await requestJson(request, 8_000_000);
   if (!Array.isArray(payload.sites) || !payload.sites.length || payload.sites.length > 500) {
     throw new HttpError(400, 'หนึ่งชุดต้องมีข้อมูล 1-500 sites', 'validation_error');
   }
+  const id = cleanUserId(versionId);
+  const version = await supabase.from('mod2_site_versions').select('uploaded_by,status').eq('id', id).maybeSingle();
+  if (version.error) throw version.error;
+  if (!version.data) throw new HttpError(404, 'ไม่พบเวอร์ชัน MOD 2', 'not_found');
+  if (version.data.uploaded_by !== user.id) throw new HttpError(403, 'เฉพาะเจ้าของเวอร์ชันเท่านั้นที่นำเข้าข้อมูลได้', 'forbidden');
+  if (version.data.status !== 'staging') throw new HttpError(409, 'เวอร์ชันนี้ไม่อยู่ในสถานะรอนำเข้า', 'not_staging');
   const { data, error } = await supabase.rpc('import_mod2_total_sites', {
-    p_version_id: cleanUserId(versionId), p_sites: payload.sites });
+    p_version_id: id, p_sites: payload.sites });
   if (error) throw error;
   return jsonResponse({ imported: Number(data || 0) });
 }
